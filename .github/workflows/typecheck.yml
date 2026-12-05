@@ -1,6 +1,6 @@
 name: Typecheck
 
-# Typecheck of apps/ui on a GitHub runner, for work done on the OnePlus 8T. The full typecheck
+# Typecheck of apps/ui and apps/cli on a GitHub runner, for work done on the OnePlus 8T. The full typecheck
 # needs about 2.2 GB; on the phone, Android then kills all of Termux (12/11-2026), so it runs here.
 # It checks the pushed commit of the ref, not uncommitted changes in the phone's checkout.
 #
@@ -34,9 +34,11 @@ env:
   CI: "1"
 
 jobs:
-  # Two parallel jobs from one step list: the typecheck and the fork UI tests. Each installs on its
-  # own runner, so the run takes as long as the slower job instead of the sum of both.
-  # No "Free disk" step: this scoped install fits in the runner's default free space; the step
+  # Three parallel jobs from one step list: the UI typecheck, the fork UI tests and the CLI
+  # typecheck. Each installs on its own runner, so the run takes as long as the slowest job.
+  # The CLI is checked here too, so a CLI type error stops on this branch, not in Build CLI after
+  # the push to sharken/8t.
+  # No "Free disk" step: these scoped installs fit in the runner's default free space; the step
   # cost about 2 min per run. The df line in "Report disk" shows the margin.
   check:
     name: ${{ matrix.name }}
@@ -46,13 +48,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The UI jobs use the scope of Build web and the CLI job that of Build CLI, so each
+          # shares the node_modules cache of its build.
           - task: typecheck
             name: Typecheck apps/ui
+            scope: ui,protocol,agents,cli-common,release-runtime,transfers,connection-supervisor
           - task: ui-tests
             name: Fork UI tests
+            scope: ui,protocol,agents,cli-common,release-runtime,transfers,connection-supervisor
+          - task: typecheck-cli
+            name: Typecheck apps/cli
+            scope: cli,protocol,agents,cli-common,release-runtime,transfers,connection-supervisor
     env:
-      # Same scope as Build web, so the two share the node_modules cache.
-      HAPPIER_INSTALL_SCOPE: ui,protocol,agents,cli-common,release-runtime,transfers,connection-supervisor
+      HAPPIER_INSTALL_SCOPE: ${{ matrix.scope }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -86,6 +94,11 @@ jobs:
       - name: Typecheck apps/ui
         if: ${{ matrix.task == 'typecheck' }}
         working-directory: apps/ui
+        run: yarn -s typecheck
+
+      - name: Typecheck apps/cli
+        if: ${{ matrix.task == 'typecheck-cli' }}
+        working-directory: apps/cli
         run: yarn -s typecheck
 
       # The same fork tests as Build web, so a fix branch is checked without a web build.
