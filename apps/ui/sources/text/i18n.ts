@@ -97,7 +97,7 @@ function getTranslationTree(language: SupportedLanguage): TranslationStructure {
  * English and stays in flight for the next lookup.
  */
 export async function ensureActiveTranslations(): Promise<void> {
-    await ensureLocaleTree(resolveActiveLanguage());
+    await ensureLocaleTree(getPreferredLanguage());
 }
 
 function getValueAtPath(root: TranslationNode, key: string): unknown {
