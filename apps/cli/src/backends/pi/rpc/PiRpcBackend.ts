@@ -3,10 +3,9 @@ import { Duplex } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { readdir, stat } from 'node:fs/promises';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { readPiSessionHeader } from '@/backends/pi/directSessions/readPiSessionHeader';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import type {
   AgentBackend,
