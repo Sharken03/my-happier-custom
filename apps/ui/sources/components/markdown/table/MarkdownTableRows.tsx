@@ -5,15 +5,14 @@ import { StyleSheet } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useLocalSetting } from '@/sync/store/hooks';
-import { resolveChatFontFaces, resolveChatFontSpanStyle, type ChatFontFaces } from '@/constants/chatFont';
+import { resolveChatFontFaces, type ChatFontFaces } from '@/constants/chatFont';
 import { useSetting } from '@/sync/domains/state/storage';
 
 import { EnrichedMarkdownTextAdapter } from '../enriched/EnrichedMarkdownTextAdapter';
 import { MarkdownSpansView } from '../MarkdownSpansView';
-import { parseMarkdownSpans } from '../parseMarkdownSpans';
-import type { MarkdownSpan } from '../parseMarkdown';
 import type { MarkdownTableAlignment } from '../parseMarkdown';
-import type { MarkdownRenderingProfile } from '../rendering/MarkdownRenderingProfile';
+import { parseMarkdownSpans } from '../parseMarkdownSpans';
+import { markdownProfileToLegacyVariant, type MarkdownRenderingProfile } from '../rendering/MarkdownRenderingProfile';
 import type { StreamingTextRevealPreset } from '../streaming/streamingTextRevealConfig';
 import { estimateMarkdownTableLayout, type MarkdownTableLayout } from './estimateMarkdownTableLayout';
 
@@ -61,7 +60,11 @@ export function useMarkdownTableLayout(headers: readonly string[], rows: readonl
 
 function useColumnStyles(layout: MarkdownTableLayout): readonly ViewStyle[] {
     return React.useMemo(() => layout.columns.map((column) => ({
-        flexBasis: column.natural,
+        // The flex basis comes from `width`, not `flexBasis`: Yoga keeps a cell's first computed
+        // `flexBasis` while React Native only marks the node dirty, so a cell laid out mid-stream
+        // keeps that stale basis and its row leaves the grid. A `width` basis is re-resolved on
+        // every layout.
+        width: column.natural,
         // Only grows when the frame is wider than the table (its footer needs more room).
         flexGrow: 1,
         flexShrink: column.shrink,
@@ -145,8 +148,7 @@ function MarkdownTableCell(props: Readonly<{
                 markdown={props.markdown}
                 selectable={rendering.selectable}
                 onLinkPress={rendering.onLinkPress}
-                textStyle={[props.header ? styles.headerText : styles.cellText, textAlignmentStyle(props.alignment), wrapAnywhereStyle, rendering.textStyle, props.header ? chatFontFaces?.semiBold : chatFontFaces?.regular]}
-                chatFontFaces={chatFontFaces}
+                textStyle={[props.header ? styles.headerText : styles.cellText, textAlignmentStyle(props.alignment), webCellTextWrapStyle, rendering.textStyle, props.header ? chatFontFaces?.semiBold : chatFontFaces?.regular]}
                 profile={rendering.profile}
                 streamingReveal={rendering.streamingReveal}
                 streamingRevealPreset={rendering.streamingRevealPreset}
@@ -161,17 +163,33 @@ function MarkdownTableCellContent(props: Readonly<{
     selectable: boolean;
     onLinkPress?: (url: string) => boolean | void;
     textStyle?: StyleProp<TextStyle>;
-    chatFontFaces: ChatFontFaces | null;
     profile: MarkdownRenderingProfile;
     streamingReveal: boolean;
     streamingRevealPreset?: StreamingTextRevealPreset;
     agentTexMath: boolean;
 }>) {
-    if (!containsPotentialEnrichedMath(props.markdown, props.agentTexMath)) {
-        if (TABLE_CELL_INLINE_MARKDOWN.test(props.markdown)) {
-            return <MarkdownTableCellSpans markdown={props.markdown} selectable={props.selectable} onLinkPress={props.onLinkPress} textStyle={props.textStyle} chatFontFaces={props.chatFontFaces} />;
-        }
+    const spans = React.useMemo(() => containsPotentialEnrichedMath(props.markdown, props.agentTexMath)
+        ? null
+        : parseMarkdownSpans(props.markdown, false), [props.markdown, props.agentTexMath]);
+
+    if (spans && (spans.length === 0 || (spans.length === 1 && spans[0].text === props.markdown
+        && spans[0].styles.length === 0 && spans[0].url === null))) {
         return <Text selectable={props.selectable} style={props.textStyle}>{props.markdown}</Text>;
+    }
+
+    if (spans) {
+        return (
+            <Text selectable={props.selectable} style={props.textStyle}>
+                <MarkdownSpansView
+                    spans={spans}
+                    variant={markdownProfileToLegacyVariant(props.profile)}
+                    onLinkPress={props.onLinkPress}
+                    inlineTextSelectable={false}
+                    streamingReveal={props.streamingReveal}
+                    streamingRevealPreset={props.streamingRevealPreset}
+                />
+            </Text>
+        );
     }
 
     return (
@@ -191,53 +209,15 @@ function MarkdownTableCellContent(props: Readonly<{
     );
 }
 
-/** The characters that start bold, italic, code or a link. A cell without them stays one plain text node. */
-const TABLE_CELL_INLINE_MARKDOWN = /[*_`[]/;
-
-function resolveTableCellSpanStyle(styleName: MarkdownSpan['styles'][number]) {
-    return styles[styleName];
-}
-
-/** A table cell with inline markdown: without this the cell showed its markers, such as `**Stue**`. */
-function MarkdownTableCellSpans(props: Readonly<{
-    markdown: string;
-    selectable: boolean;
-    onLinkPress?: (url: string) => boolean | void;
-    textStyle?: StyleProp<TextStyle>;
-    chatFontFaces: ChatFontFaces | null;
-}>) {
-    const spans = React.useMemo(() => parseMarkdownSpans(props.markdown, false), [props.markdown]);
-    const faces = props.chatFontFaces;
-    const resolveSpanStyle = React.useCallback(
-        (styleName: MarkdownSpan['styles'][number]) => (faces
-            ? [resolveTableCellSpanStyle(styleName), resolveChatFontSpanStyle(faces, styleName)]
-            : resolveTableCellSpanStyle(styleName)),
-        [faces],
-    );
-    const linkStyle = React.useMemo(() => (faces ? [styles.link, faces.regular] : styles.link), [faces]);
-    return (
-        <Text selectable={props.selectable} style={props.textStyle}>
-            <MarkdownSpansView
-                spans={spans}
-                baseStyle={props.textStyle}
-                linkStyle={linkStyle}
-                onLinkPress={props.onLinkPress}
-                resolveSpanStyle={resolveSpanStyle}
-                inlineTextSelectable={false}
-            />
-        </Text>
-    );
-}
-
 function containsPotentialEnrichedMath(markdown: string, agentTexMath: boolean): boolean {
     return markdown.includes('$')
         || (agentTexMath && (markdown.includes('\\(') || markdown.includes('\\[')));
 }
 
-// Web: let long unbreakable tokens (URLs, paths) break inside the cell instead of overflowing it.
+// Web: constrain the text flex item so long tokens in nested spans can wrap inside the column.
 // Native text layout already breaks a word that does not fit its line.
-const wrapAnywhereStyle = Platform.OS === 'web'
-    ? ({ overflowWrap: 'anywhere' } as unknown as TextStyle)
+const webCellTextWrapStyle = Platform.OS === 'web'
+    ? ({ maxWidth: '100%', overflowWrap: 'anywhere' } as unknown as TextStyle)
     : null;
 
 const styles = StyleSheet.create((theme) => ({

@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { chmodSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -35,7 +35,7 @@ function agyUpdates(filePath: string): unknown[] {
 }
 
 function writeFakeAgy(dir: string, updates: unknown[]): string {
-  return writeAcpTestAgentScript({ dir, fileName: 'fake-agy.cjs', source: `
+  const script = writeAcpTestAgentScript({ dir, fileName: 'agy', source: `#!${process.execPath}
     const readline = require('node:readline');
     const updates = ${JSON.stringify(updates)};
     const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
@@ -52,6 +52,8 @@ function writeFakeAgy(dir: string, updates: unknown[]): string {
       send({ jsonrpc: '2.0', id: req.id, result });
     });
   ` });
+  chmodSync(script, 0o755);
+  return script;
 }
 
 describe('agy ACP tool updates', () => {
@@ -59,7 +61,7 @@ describe('agy ACP tool updates', () => {
     await withTempDir('agy-tool-shape-', async (dir) => {
       const filePath = join(dir, 'a.txt');
       writeFileSync(filePath, 'line one\nline two\nfoo\n');
-      const backend = createAgyAcpBackend({ cwd: dir, launch: { command: process.execPath, args: [writeFakeAgy(dir, agyUpdates(filePath))] } });
+      const backend = await createAgyAcpBackend({ cwd: dir, env: { HAPPIER_AGY_PATH: writeFakeAgy(dir, agyUpdates(filePath)) } });
       const messages: AgentMessage[] = [];
       backend.onMessage((message) => messages.push(message));
       try {

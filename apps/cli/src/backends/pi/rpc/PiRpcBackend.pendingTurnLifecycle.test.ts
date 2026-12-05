@@ -802,13 +802,13 @@ describe('PiRpcBackend pending turn lifecycle', () => {
 
     try {
       backendWithPrivate.handleEvent({ type: 'agent_start' });
-      expect(backend.isInFlightSteerOpen()).toBe(true);
+      expect(backend.isInFlightSteerWindowOpen()).toBe(true);
 
       backendWithPrivate.handleEvent({ type: 'agent_end', messages: [] });
-      expect(backend.isInFlightSteerOpen()).toBe(false);
+      expect(backend.isInFlightSteerWindowOpen()).toBe(false);
 
       backendWithPrivate.handleEvent({ type: 'agent_start' });
-      expect(backend.isInFlightSteerOpen()).toBe(true);
+      expect(backend.isInFlightSteerWindowOpen()).toBe(true);
     } finally {
       await backend.dispose();
       await turn.promise.catch(() => undefined);

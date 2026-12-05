@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { lazySchema } from '@happier-dev/protocol';
 
+import { PiSharedControlConfigSchema } from '../sharedControl/piSharedControlProtocol';
+
 export const PiBridgeToolDescriptorSchema = lazySchema(() => z.object({
   name: z.string().min(1),
   title: z.string().min(1),
@@ -44,6 +46,8 @@ export const PiBridgeSessionConfigSchema = lazySchema(() => z.object({
    * `launch`, which also stays the fallback when the pipe fails.
    */
   hostToolsFd: z.number().int().min(3).optional(),
+  /** Present only for a native-TUI (shared local control) launch; RPC launches omit it. */
+  sharedControl: PiSharedControlConfigSchema.optional(),
 }).strict());
 
 export type PiBridgeSessionConfig = z.infer<typeof PiBridgeSessionConfigSchema>;

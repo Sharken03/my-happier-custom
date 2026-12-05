@@ -139,6 +139,7 @@ import Mail01Icon from '@hugeicons/core-free-icons/Mail01Icon';
 import MailOpen01Icon from '@hugeicons/core-free-icons/MailOpen01Icon';
 import MailOpenIcon from '@hugeicons/core-free-icons/MailOpenIcon';
 import MapPinIcon from '@hugeicons/core-free-icons/MapPinIcon';
+import Medal01Icon from '@hugeicons/core-free-icons/Medal01Icon';
 import Menu01Icon from '@hugeicons/core-free-icons/Menu01Icon';
 import Message01Icon from '@hugeicons/core-free-icons/Message01Icon';
 import Mic01Icon from '@hugeicons/core-free-icons/Mic01Icon';
@@ -376,6 +377,7 @@ export const HUGE_ICON_REGISTRY = {
     'magnifying-glass': Search01Icon,
     'mailbox': InboxIcon,
     'map-pin': MapPinIcon,
+    'medal': Medal01Icon,
     'microphone': Mic01Icon,
     'microphone-slash': MicOff01Icon,
     'minus': MinusSignIcon,

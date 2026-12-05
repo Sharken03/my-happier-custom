@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 
 import { DefaultTransport } from '@/agent/transport';
 
+import { isAgyInvokeSubagentInput } from './agySubagentSidechains';
+
 /**
  * agy (`agy acp`) sends its tool arguments in PascalCase (`Path`, `CommandLine`, `Target`, ...) and
  * only the ACP family in `kind` ("read", "execute", "edit", "other"). Its own tool name travels in a
@@ -236,7 +238,8 @@ export function projectAgyToolUpdate<T extends { content?: unknown }>(update: T,
   const args = asRecord(record.rawInput);
   if (!args) return update;
   const name = agyToolName(record, args);
-  if (!name) return update;
+  // A sub-agent launch keeps agy's own shape: the SubAgent card and its sidechain read it.
+  if (!name || name === 'invoke_subagent') return update;
   const projection = project(name, args, record, readFile);
   const next: UnknownRecord = { ...record, kind: projection.kind, rawInput: projection.rawInput };
   if (projection.rawOutput) next.rawOutput = projection.rawOutput;
@@ -250,5 +253,10 @@ export class AgyTransport extends DefaultTransport {
 
   override sanitizeToolUpdateContent<T extends { content?: unknown }>(update: T): T {
     return projectAgyToolUpdate(update);
+  }
+
+  /** agy reports `invoke_subagent` as a generic `other` call; it is the sub-agent launch its sidechain hangs under. */
+  override determineToolName(toolName: string, _toolCallId: string, input: Record<string, unknown>): string {
+    return isAgyInvokeSubagentInput(input) ? 'SubAgent' : toolName;
   }
 }

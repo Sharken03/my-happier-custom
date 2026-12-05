@@ -89,17 +89,17 @@ export type SessionActivityStatusBadgePresentation = Readonly<{
  * Only the work-state popover is decided here. Another open badge popover (for example a Pi
  * extension status) is retained; its own badge owns it.
  */
-export function shouldRetainSessionActivityStatusBadge(input: Readonly<{
+export function shouldDismissSessionActivityStatusBadge(input: Readonly<{
     activeStatusBadgeKey: string | null;
     hasPrimaryWorkStateItem: boolean;
     canShowEmptyGoalControls: boolean;
     /** The ONE agent-activity tally — the same object the chip's label is composed from. */
     agentActivityCounts: AgentActivityCounts;
 }>): boolean {
-    if (input.activeStatusBadgeKey !== SESSION_WORK_STATE_STATUS_BADGE_KEY) return true;
-    return input.hasPrimaryWorkStateItem
-        || input.canShowEmptyGoalControls
-        || hasLiveAgentActivity(input.agentActivityCounts);
+    return input.activeStatusBadgeKey === SESSION_WORK_STATE_STATUS_BADGE_KEY
+        && !input.hasPrimaryWorkStateItem
+        && !input.canShowEmptyGoalControls
+        && !hasLiveAgentActivity(input.agentActivityCounts);
 }
 
 /**

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
     createExpoVectorIconsMock,
+    pressTestInstance,
     renderScreen,
     standardCleanup,
 } from '@/dev/testkit';

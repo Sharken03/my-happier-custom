@@ -1,96 +1,117 @@
-import type {
-  AcpSessionModelAdapter,
-  SessionConfigOption,
-  SessionModel,
-  SessionModelState,
-} from '@/agent/acp/AcpBackend';
+import type { AcpSessionModelAdapter, SessionConfigOption, SessionModelState } from '@/agent/acp/AcpBackend';
+import type { AgentBackend, SessionId } from '@/agent/core';
+import { logger } from '@/ui/logger';
+import { resolveAcpModelConfigOption } from '@/agent/acp/configOptionChoiceNormalization';
+import { applyObservedAcpModelOptions, isAcpModelScopedConfigOption } from '@/agent/acp/runtime/sessionModelsState';
+import { readNonBlankSessionControlIdentifier } from '@/agent/runtime/sessionControlIdentifiers';
 
-const REASONING_EFFORT_OPTION_ID = 'reasoning_effort';
+/**
+ * `agy acp` advertises model families in its standard `model` config option and the reasoning
+ * effort in `thought_level`; its legacy `models` list repeats every family once per effort
+ * (`gemini-4-neon-medium`). Happier shows the families with an effort control and maps saved
+ * effort-suffixed ids onto family plus effort.
+ */
+const MODEL_CONFIG_ID = 'model';
+const THOUGHT_LEVEL_CONFIG_ID = 'thought_level';
+/** The provider-neutral effort id execution-run and session defaults store. */
+const REASONING_EFFORT_CONFIG_ID = 'reasoning_effort';
 
-// `agy acp` (1.5.3) lists a model with thinking levels once per level: id `<base>-<level>` and
-// name `<Base> (<Level>)`, e.g. gemini-3.8-flash-low "Gemini 3.8 Flash (Low)". Its own `model`
-// config option names the base id, so the base is what the composer shows and selects.
-const LEVEL_SUFFIX = /^(.*)-(low|medium|high)$/;
-const LEVELS = ['low', 'medium', 'high'] as const;
-type Level = typeof LEVELS[number];
+type ConfigOptions = ReadonlyArray<SessionConfigOption> | null;
 
-function levelName(level: Level): string {
-  return level.charAt(0).toUpperCase() + level.slice(1);
+function findModelOption(configOptions: ConfigOptions): SessionConfigOption | null {
+  return configOptions ? resolveAcpModelConfigOption(configOptions, MODEL_CONFIG_ID) : null;
 }
 
-function splitVariant(model: Readonly<SessionModel>): Readonly<{ base: string; baseName: string; level: Level }> | null {
-  const match = LEVEL_SUFFIX.exec(model.id);
-  if (!match) return null;
-  const level = match[2] as Level;
-  const nameSuffix = ` (${levelName(level)})`;
-  if (!model.name.endsWith(nameSuffix)) return null;
-  return { base: match[1]!, baseName: model.name.slice(0, -nameSuffix.length), level };
+function hasThoughtLevel(configOptions: ConfigOptions): boolean {
+  return configOptions?.some((option) => option.id === THOUGHT_LEVEL_CONFIG_ID) === true;
 }
 
-function effortOption(levels: ReadonlyArray<Level>, current: Level): SessionConfigOption {
+function listFamilies(modelOption: SessionConfigOption | null): string[] {
+  return (modelOption?.options ?? []).flatMap((option) => typeof option.value === 'string' && option.value ? [option.value] : []);
+}
+
+/** A family id, or the longest advertised family a legacy `<family>-<effort>` id extends. */
+function resolveFamily(modelId: string, families: readonly string[]): Readonly<{ family: string; effort: string | null }> | null {
+  if (families.includes(modelId)) return { family: modelId, effort: null };
+  const family = families
+    .filter((candidate) => modelId.startsWith(`${candidate}-`))
+    .sort((left, right) => right.length - left.length)[0];
+  return family ? { family, effort: modelId.slice(family.length + 1) } : null;
+}
+
+export function buildAgySessionModelsFromConfigOptions(configOptions: ReadonlyArray<SessionConfigOption>): SessionModelState | null {
+  const modelOption = findModelOption(configOptions);
+  if (!modelOption?.options || typeof modelOption.currentValue !== 'string' || !modelOption.currentValue) return null;
+  const availableModels = modelOption.options.flatMap((option) => typeof option.value === 'string' && option.value && option.name
+    ? [{ id: option.value, name: option.name, ...(option.description ? { description: option.description } : {}) }]
+    : []);
+  if (availableModels.length === 0) return null;
+  // The advertised effort belongs to the current family; another family's effort is known once selected.
+  const effortOptions = configOptions.filter((option) => option !== modelOption && isAcpModelScopedConfigOption(option));
   return {
-    id: REASONING_EFFORT_OPTION_ID,
-    name: 'Reasoning effort',
-    type: 'select',
-    currentValue: current,
-    options: LEVELS.filter((level) => levels.includes(level)).map((level) => ({ value: level, name: levelName(level) })),
+    currentModelId: modelOption.currentValue,
+    availableModels: applyObservedAcpModelOptions(availableModels, modelOption.currentValue, effortOptions),
   };
 }
 
-function baseModelId(modelId: string, modelState: Readonly<SessionModelState> | null): string {
-  const match = LEVEL_SUFFIX.exec(modelId);
-  if (!match) return modelId;
-  const base = match[1]!;
-  return modelState?.availableModels.some((model) => model.id === base) ? base : modelId;
+export function resolveAgySessionModelConfigUpdate(params: Readonly<{
+  modelId: string;
+  configOptions: ConfigOptions;
+}>): Readonly<{ modelId: string; configUpdates?: ReadonlyArray<Readonly<{ configId: string; value: string }>> }> | null {
+  const modelId = readNonBlankSessionControlIdentifier(params.modelId) ?? '';
+  if (!modelId) return null;
+  const resolved = resolveFamily(modelId, listFamilies(findModelOption(params.configOptions)));
+  if (!resolved) return { modelId };
+  // The family's own thought levels are known only after the switch; `withOfferedAgyThoughtLevels` checks them then.
+  return resolved.effort
+    ? { modelId: resolved.family, configUpdates: [{ configId: THOUGHT_LEVEL_CONFIG_ID, value: resolved.effort }] }
+    : { modelId: resolved.family };
 }
 
-function currentEffort(model: Readonly<SessionModel> | undefined): Level | null {
-  const value = model?.modelOptions?.find((option) => option.id === REASONING_EFFORT_OPTION_ID)?.currentValue;
-  return LEVELS.find((level) => level === value) ?? null;
+export function resolveAgySessionConfigOptionUpdate(params: Readonly<{
+  configId: string;
+  value: string | number | boolean | null;
+  configOptions: ConfigOptions;
+}>): Readonly<{ configId: string; value: string | number | boolean | null }> {
+  return params.configId === REASONING_EFFORT_CONFIG_ID && hasThoughtLevel(params.configOptions)
+    ? { configId: THOUGHT_LEVEL_CONFIG_ID, value: params.value }
+    : { configId: params.configId, value: params.value };
+}
+
+type ThoughtLevelBackend = AgentBackend & Partial<{
+  setSessionConfigOption: (sessionId: SessionId, configId: string, value: string | number | boolean | null) => Promise<void>;
+  getSessionConfigOptionsState: () => ReadonlyArray<SessionConfigOption> | null;
+}>;
+
+/**
+ * Each model advertises its own thought levels, so a saved effort (from a `<family>-<effort>` id)
+ * is checked against the levels advertised after the family switch. A level the model does not
+ * offer keeps its current effort instead of failing the session.
+ */
+export function withOfferedAgyThoughtLevels(backend: AgentBackend): AgentBackend {
+  const target = backend as ThoughtLevelBackend;
+  const setSessionConfigOption = target.setSessionConfigOption?.bind(backend);
+  if (!setSessionConfigOption) return backend;
+  target.setSessionConfigOption = async (sessionId, configId, value) => {
+    const levels = target.getSessionConfigOptionsState?.()?.find((option) => option.id === THOUGHT_LEVEL_CONFIG_ID)?.options;
+    if (configId === THOUGHT_LEVEL_CONFIG_ID && levels && !levels.some((level) => level.value === value)) {
+      logger.infoFile(`[agy] Keeping the current thought level; the model does not offer ${String(value)}`);
+      return;
+    }
+    await setSessionConfigOption(sessionId, configId, value);
+  };
+  return backend;
 }
 
 export const agySessionModelAdapter: AcpSessionModelAdapter = {
-  projectModelState: ({ normalizedModelState }) => {
-    const variants = new Map<string, { baseName: string; levels: Level[]; index: number }>();
-    const models: SessionModel[] = [];
-    const currentVariant = normalizedModelState.availableModels.find((model) => model.id === normalizedModelState.currentModelId);
-    const currentSplit = currentVariant ? splitVariant(currentVariant) : null;
-    for (const model of normalizedModelState.availableModels) {
-      const split = splitVariant(model);
-      if (!split) {
-        models.push(model);
-        continue;
-      }
-      const group = variants.get(split.base);
-      if (group) {
-        group.levels.push(split.level);
-        continue;
-      }
-      variants.set(split.base, { baseName: split.baseName, levels: [split.level], index: models.length });
-      models.push({ id: split.base, name: split.baseName });
-    }
-    for (const [base, group] of variants) {
-      const current = currentSplit?.base === base ? currentSplit.level : group.levels.includes('high') ? 'high' : group.levels[0]!;
-      models[group.index] = { id: base, name: group.baseName, modelOptions: [effortOption(group.levels, current)] };
-    }
-    return {
-      currentModelId: currentSplit ? currentSplit.base : normalizedModelState.currentModelId,
-      availableModels: models,
-    };
-  },
-  projectModelId: ({ modelId, modelState }) => baseModelId(modelId, modelState),
-  resolveModelUpdate: ({ modelId, modelState }) => {
-    const model = modelState?.availableModels.find((entry) => entry.id === modelId);
-    const level = currentEffort(model);
-    return level ? { modelId: `${modelId}-${level}` } : undefined;
-  },
-  resolveConfigOptionModelUpdate: ({ configId, value, modelState }) => {
-    if (configId !== REASONING_EFFORT_OPTION_ID) return undefined;
-    const model = modelState?.availableModels.find((entry) => entry.id === modelState.currentModelId);
-    const level = LEVELS.find((entry) => entry === value);
-    if (!model || !level || !model.modelOptions?.some((option) => option.id === REASONING_EFFORT_OPTION_ID)) {
-      throw new Error('Antigravity reasoning effort is not offered for the active model');
-    }
-    return { modelId: `${model.id}-${level}` };
-  },
+  projectModelId: ({ modelId, modelState }) => (
+    resolveFamily(modelId, modelState?.availableModels.map((model) => model.id) ?? [])?.family ?? modelId
+  ),
+  deriveModelStateFromConfigOptions: ({ configOptions }) => buildAgySessionModelsFromConfigOptions(configOptions),
+};
+
+export const agyAcpRuntimeSessionModelAdapter = {
+  deriveSessionModelsFromConfigOptions: buildAgySessionModelsFromConfigOptions,
+  resolveSessionModelConfigUpdate: resolveAgySessionModelConfigUpdate,
+  resolveSessionConfigOptionUpdate: resolveAgySessionConfigOptionUpdate,
 };

@@ -78,7 +78,6 @@ runs:
       if: steps.dependencies.outputs.cache-hit == 'true'
       shell: bash
       env:
-        ONNXRUNTIME_NODE_INSTALL_CUDA: skip
         # Same registry pin as yarn-install-with-retry.sh: dodge yarnpkg.com 5xx throttling.
         # (Composite-action env keys are case-insensitive, so only one of the two casings.)
         npm_config_registry: https://registry.npmjs.org/
@@ -104,7 +103,6 @@ runs:
       if: steps.dependencies.outputs.cache-hit != 'true'
       shell: bash
       env:
-        ONNXRUNTIME_NODE_INSTALL_CUDA: skip
         # Same registry pin as yarn-install-with-retry.sh: dodge yarnpkg.com 5xx throttling.
         # (Composite-action env keys are case-insensitive, so only one of the two casings.)
         npm_config_registry: https://registry.npmjs.org/

@@ -11,13 +11,10 @@ src/utils/fs/jsonOwnerFileLock.test.ts
 src/daemon/identity/store.test.ts
 src/backends/pi/rpc/PiRpcBackend.pendingTurnLifecycle.test.ts
 src/backends/pi/models/piModelCatalog.test.ts
-src/backends/agy/acp/ensureAgyAcpServerForLaunch.test.ts
 src/backends/agy/acp/modelControls.test.ts
 src/backends/agy/acp/quotaModelSwitch.test.ts
 src/agent/acp/__tests__/AcpBackend.beforePrompt.test.ts
 src/backends/pi/rpc/PiRpcBackend.contextTelemetry.test.ts
-src/backends/agy/acp/runtimeInstallable.test.ts
-src/capabilities/deps/agyAcp.test.ts
 src/backends/pi/bridgeExtension/piBridgeExtensionSource.test.ts
 src/backends/pi/bridgeExtension/resolveHappyToolsBridgeBackendOptions.test.ts
 src/session/services/createSpawnedSession.rowFirst.test.ts
@@ -38,4 +35,3 @@ src/backends/pi/rpc/piExtensionDisplayState.test.ts
 src/backends/pi/rpc/PiRpcBackend.extensionUiRequest.test.ts
 src/daemon/memory/memoryWorker.test.ts
 src/rpc/handlers/capabilities.prewarm.test.ts
-src/agent/acp/__tests__/AcpBackend.steerByPromptHandoff.test.ts

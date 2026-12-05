@@ -91,6 +91,13 @@ failure, retry/reset and status facts. Stored identity is unchanged. Encrypted
 transcript records and recovery metadata retain their existing per-record
 degradation on older clients; the server cannot rewrite encrypted content.
 
+A session notice can carry a link as the `actionV1` sidecar on the passthrough
+`type:'message'` agent-event arm, in the same open-url shape as a runtime
+issue's `usageLimit.action` (`SessionOpenUrlActionV1Schema`). Writers also end
+the prose with the URL, so older clients still show the link as text; newer
+clients read the sidecar only through `readSessionEventOpenUrlActionV1`, which
+accepts http(s) links, and render one action control for both carriers.
+
 New-service authoring requires the server's typed `supportedServiceIds` operation
 declaration. Session launch separately requires the selected daemon's real
 materialization support. Current clients reject unsupported operations before
@@ -352,6 +359,12 @@ new readers. The projection may be removed only when UIs with these strict enums
 are no longer supported; readers of persisted additive projections remain needed
 while such Session metadata can still be encountered.
 
+The agent-manager terminal host (`agent_manager`) uses the same projection, which
+every released UI needs because none of them knows the value: `plain` with
+`hostKind: 'agent_manager'` and, independently, `requestedHostKind:
+'agent_manager'`, plus an additive `agentManager` identity block (`sessionName`,
+`socketPath`, `terminalId`, `paneId`). Older UIs read these sessions as plain.
+
 ### Terminal-host account settings (development)
 
 The same released UI at `a357c65536ba89669422977d6f7daf9aa0d17e73`
@@ -370,6 +383,32 @@ do not gain Herdr controls. Current readers normalize the development-only neste
 `terminalHost` shape when the top-level map is absent; an explicit new-map clear
 cannot revive it. Remove this development reader once retained nested development
 settings are no longer encountered.
+
+Released stable `ui-web-v0.2.27` at `59cc5917bcf338f9df7dacf8341f1859eb0fca6e`
+parses `sessionTerminalHost` and `sessionTerminalHostByMachineId` with closed
+enums: one unknown value resets the whole field to its default, and its machine
+editor writes the reset map back, erasing other machines' Herdr and Zellij
+choices. The per-machine agent-manager host (`agent_manager`) is kept in the
+additive top-level `sessionExtendedTerminalHostByMachineId`,
+whose values are open strings that readers act on only when they know them.
+Choosing it writes `useTmux: false` and removes the machine's
+`sessionTerminalHostByMachineId` entry in the same patch; any other choice removes
+the machine's agent-manager entry. For a machine, released `useTmux: true` wins,
+then `sessionTerminalHostByMachineId`, then agent-manager, then the existing
+fallback. A released UI can replace agent-manager by choosing tmux, Herdr or
+Zellij for that machine, but its "none" and account-default choices leave the
+entry in effect for current UIs.
+
+The account default uses `sessionExtendedTerminalHost` with
+`sessionTerminalHost: 'legacy'` and `sessionUseTmux: false`. Released readers
+see a valid plain-session default and retain the additive field when updating
+unrelated settings. An explicit host in `sessionTerminalHost` or a legacy
+`sessionUseTmux: true` wins. Current writers clear the extension when choosing
+another account default. Machine overrides still take precedence over the
+account choice. Synchronized session drafts never carry
+`agent_manager`, which released draft readers reject; new-session spawns read the
+host from these settings. The extensions can fold back into their respective
+original fields when UIs with the closed enums are no longer supported.
 
 ### Same-machine session handoff (development)
 
@@ -892,6 +931,18 @@ needs neither predecessor patch nor its source-build overrides.
 
 ### Inline question replies and notification presentation (development)
 
+Android remote action notifications in development use Expo data-only delivery
+when the existing push-token registration advertises the native
+`androidActionPresentationV1` capability. The CLI bounds the actual wire
+payload and preserves the selected category, channel, and request routing data.
+The native Expo presenter attaches the registered actions and applies the
+existing foreground policy. Firebase's automatic display bypasses that
+presenter for standard notification messages delivered in the background.
+This path requires the updated Android binary, relay, and CLI. Registrations
+without the capability continue to receive standard messages. Re-registering
+the same token without the capability clears it, including after an Android
+binary downgrade. iOS and non-action notifications use standard delivery.
+
 The existing structured-question descriptor normalizer projects supported single
 questions into optional `questionAnswerV1` notification data. Static native
 categories offer up to three numbered choices, whose complete mapping remains in
@@ -909,6 +960,13 @@ require their captured Account and occurrence, share the existing action lifetim
 and coordinator, and require an explicit success acknowledgement. Cached replies
 never replay. No second question store, permission-response fallback, or answer
 journal is added.
+
+Confirmed notification actions reconcile OS presentation immediately, including
+background execution without a loaded Session. Cleanup matches the saved Home,
+Account, request and occurrence against the current native inventory, preserving
+newer occurrences. Cleanup failure retains the confirmed decision and does not
+replay it. An RPC approval without answer fields cannot settle an
+`AskUserQuestion`; the question remains pending for a valid answer or denial.
 
 Released CLI `cli-v0.2.17` and `cli-v0.2.17-preview.1` at
 `a2c45c86804b24e60ac0b76146a3ef36dfcaa15b` use a strict structured-question request
@@ -969,6 +1027,20 @@ The migration edit and its retained-development reconciliation are one work unit
 That reconciliation is an operator/development action, not a shipped compatibility path. Do not add runtime checksum exceptions, migration-name aliases, duplicate no-op migrations, or automatic ledger repair merely to preserve unpublished development history.
 
 Keep PostgreSQL, SQLite, and MySQL migrations aligned by intent. Before publication, validate both a clean migration from the published baseline and the approved reconciliation path for any retained development database. After publication, preserve the exact migration history and test upgrades append-only.
+
+### Contributor grants (0.2 development)
+
+The migration creates a separate, database-assigned Contributor sequence and backfills attached legacy grants in grant-date order. For a legacy row that also carried a financial grant, the date comes from the original grant timestamp shared by that row. The migration keeps the historical Supporter rows and their numbers. The plan and public wall count active financial kinds only.
+
+GitHub grants a Contributor pass to an authenticated account after verifying a merged PR in `happier-dev/happier`. Detached codes continue to carry financial sponsorships. A self-hosted server that receives legacy contributor facts from a detached-code lookup assigns the local account its own Contributor number. Billing reconciliation changes financial facts independently and keeps an enabled avatar ring while the account has a Contributor pass.
+
+`GET /v1/account/plan` adds an optional `contributor` object with its number and ISO 8601 grant date. Updated readers accept the retired `supporterKind` value from older servers and normalize that value to null.
+
+### Wallet export (0.2 development)
+
+`GET /v1/account/plan` includes an optional `walletAvailable` object with boolean `apple` and `google` fields based on that server's credential configuration. Clients can hide both export controls on older servers that omit the field.
+
+With the Supporter feature enabled, authenticated `GET /v1/supporter/wallet/apple.pkpass` and `POST /v1/supporter/wallet/google` issue a signed export for the account's explicit `card` selection. The GET accepts the selection as a query parameter and the POST accepts it in a JSON body. An omitted selection prefers an active financial Supporter grant and falls back to a Contributor grant. Missing provider configuration returns `503 wallet_unavailable`. A missing grant returns `404 pass_not_found`. The exports carry the account's profile name and public QR destination. Google Wallet object IDs are scoped to the holder, so a grant transfer produces a new object. Saved passes are snapshots of the issued card.
 
 ### Unistyles native bindings (development)
 
