@@ -47,7 +47,15 @@ export function upsertStreamSegmentSnapshotMessage(args: Readonly<{
         if (!prev || prev.role !== 'agent' || Boolean(prev.isThinking) !== args.isThinking) {
             return { messageId: null, didCreate: false, accepted: false };
         }
+        // A committed snapshot can arrive after a newer live snapshot. Its text is stale, but its seq
+        // is the segment's place in the transcript; without it the segment sorts after every
+        // sequenced message.
+        const shouldAdoptSeq = nextSeq !== null && (prev.seq === null || nextSeq > prev.seq);
         if (!shouldApplyStreamSegmentSnapshotUpdate({ prev, nextText, nextMeta: args.meta, nextSeq })) {
+            if (shouldAdoptSeq) {
+                prev.seq = nextSeq;
+                args.markChanged(existingId);
+            }
             return { messageId: existingId, didCreate: false, accepted: false };
         }
 
@@ -55,9 +63,9 @@ export function upsertStreamSegmentSnapshotMessage(args: Readonly<{
         const shouldApplyBlockIndex =
             prev.transcriptBlockIndex == null
             && nextBlockIndex !== null;
-        if (hasChanges || shouldApplyBlockIndex) {
+        if (hasChanges || shouldApplyBlockIndex || shouldAdoptSeq) {
             prev.text = nextText;
-            if (nextSeq !== null && (prev.seq === null || nextSeq > prev.seq)) {
+            if (shouldAdoptSeq) {
                 prev.seq = nextSeq;
             }
             if (shouldApplyBlockIndex) {
