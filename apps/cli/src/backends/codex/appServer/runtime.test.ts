@@ -33,6 +33,7 @@ import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/sessionInput/SessionProviderInputConsumer';
 import { ProviderCliNotFoundError } from '@/runtime/managedTools/requireProviderCliCommand';
 import { readCodexTurnFailureSettlement } from '@/backends/codex/runtime/sessionTurnLifecycle';
+import { createDeferred } from '@/testkit/async/deferred';
 import { waitForCondition } from '@/testkit/async/waitFor';
 import { createApiSessionClientFixture, createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -854,6 +855,18 @@ async function writeFakeCodexAppServerScript(params: Readonly<{
         '            }, 6);',
         '            setTimeout(() => {',
         '                process.stdout.write(JSON.stringify({ method: "item/completed", params: { item: { id: "mcp_title_1", type: "mcpToolCall", result: { Ok: { success: true, title: "New Title" } } } } }) + "\\n");',
+        '            }, 10);',
+        '            setTimeout(() => {',
+        '                process.stdout.write(JSON.stringify({ method: "turn/completed", params: { threadId: msg.params?.threadId ?? null, turn: { id: turnId } } }) + "\\n");',
+        '            }, 20);',
+        '            continue;',
+        '        }',
+        '        if (text === "bridge-mcp-show-image") {',
+        '            setTimeout(() => {',
+        '                process.stdout.write(JSON.stringify({ method: "item/started", params: { item: { id: "mcp_show_1", type: "mcpToolCall", server: "happier", tool: "show_image", arguments: { path: "chart.png" } } } }) + "\\n");',
+        '            }, 6);',
+        '            setTimeout(() => {',
+        '                process.stdout.write(JSON.stringify({ method: "item/completed", params: { item: { id: "mcp_show_1", type: "mcpToolCall", result: { Ok: { content: [{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }, { type: "text", text: "{\\"shown\\":true}" }], isError: false } } } } }) + "\\n");',
         '            }, 10);',
         '            setTimeout(() => {',
         '                process.stdout.write(JSON.stringify({ method: "turn/completed", params: { threadId: msg.params?.threadId ?? null, turn: { id: turnId } } }) + "\\n");',
@@ -5932,6 +5945,50 @@ describe('createCodexAppServerRuntime', () => {
         expect(JSON.stringify(finalAssistant?.opts.meta)).not.toContain('attachments.v1');
     });
 
+    it('puts show_image media on the Codex tool-call-result message, like other providers', async () => {
+        const { root } = await createRuntimeFixture('happier-codex-app-server-runtime-show-image-');
+        const persistedMediaItem = {
+            id: 'media-show-1',
+            role: 'output',
+            category: 'tool-artifact',
+            mediaKind: 'image',
+            mimeType: 'image/png',
+            name: 'chart.png',
+            path: '.happier/uploads/tool-output/mcp_show_1/media-show-1.png',
+            sizeBytes: 8,
+            origin: { source: 'tool-output', toolCallId: 'mcp_show_1' },
+        } as const;
+        const session = {
+            updateMetadata: vi.fn(),
+            sendAgentMessageCommitted: vi.fn(async () => {}),
+            sendCodexMessage: vi.fn(),
+        };
+        const sessionMediaPersist = vi.fn(async (_message: RuntimeSessionMediaMessage) => ({
+            media: [persistedMediaItem],
+            unavailable: [],
+        }));
+        const runtime = createCodexAppServerRuntime({
+            directory: root,
+            onThinkingChange: vi.fn(),
+            session: session as any,
+            sessionMedia: { persist: sessionMediaPersist },
+        });
+
+        await runtime.startOrLoad({});
+        await runtime.sendPrompt('bridge-mcp-show-image');
+
+        expect(sessionMediaPersist).toHaveBeenCalledOnce();
+        const resultCall = (session.sendCodexMessage.mock.calls as unknown as Array<[{ type?: string; callId?: string; output?: unknown }, { meta?: Record<string, any> }?]>)
+            .find(([body]) => body?.type === 'tool-call-result' && body.callId === 'mcp_show_1');
+        expect(resultCall?.[1]?.meta).toMatchObject({
+            happier: { kind: 'session_media.v1', payload: { media: [persistedMediaItem] } },
+        });
+        expect(JSON.stringify(resultCall?.[0]?.output)).not.toContain('iVBORw0KGgo=');
+        const committedMeta = session.sendAgentMessageCommitted.mock.calls
+            .map((call) => JSON.stringify((call as unknown[])[2] ?? null));
+        expect(committedMeta.some((meta) => meta.includes('media-show-1'))).toBe(false);
+    });
+
     it('bounds large and mixed persister results to the canonical combined media envelope limit', async () => {
         const { root } = await createRuntimeFixture('happier-codex-app-server-runtime-generated-image-bound-');
         const logSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
@@ -7067,6 +7124,52 @@ describe('createCodexAppServerRuntime', () => {
         expect(resumedThreadIndex).toBeGreaterThan(processExitIndex);
         expect(nextTurnIndex).toBeGreaterThan(resumedThreadIndex);
         expect(requestLog.filter((entry) => entry.method === 'thread/resume')).toHaveLength(1);
+    });
+
+    it('disposes the acquired process when reset cancels retained reattach', async () => {
+        const { root, requestLogPath } = await createRuntimeFixture('happier-codex-reattach-abort-');
+        const enteredResume = createDeferred();
+        const releasedResume = createDeferred();
+        let clientCount = 0;
+        let replacementDispose: ReturnType<typeof vi.fn> | undefined;
+        const runtime = createCodexAppServerRuntime({
+            directory: root,
+            onThinkingChange: vi.fn(),
+            session: createMutableApiSessionClientFixture({ metadata: createRuntimeMetadata(root) }),
+            createClient: async () => {
+                const client = await createCodexAppServerClient({ cwd: root });
+                if (++clientCount === 1) return client;
+                replacementDispose = vi.fn(client.dispose);
+                return {
+                    ...client,
+                    dispose: replacementDispose,
+                    readRuntimeSqliteHome: async options => {
+                        enteredResume.resolve();
+                        await Promise.race([releasedResume.promise, new Promise<void>(resolve => {
+                            options?.signal?.addEventListener('abort', () => resolve(), { once: true });
+                        })]);
+                        return null;
+                    },
+                };
+            },
+        });
+        try {
+            await runtime.startOrLoad({});
+            await runtime.sendPrompt('nonterminal-error-then-process-exit').catch(() => undefined);
+            await waitForCondition(async () => (await readRequestLog(requestLogPath))
+                .some(entry => entry.method === 'test/process-exit'), {
+                timeoutMs: 1_000, intervalMs: 2, label: 'provider process exit',
+            });
+            const nextPrompt = runtime.sendPrompt('after-exit').catch(() => undefined);
+            await enteredResume.promise;
+            await expect(runtime.reset()).resolves.toBeUndefined();
+            expect(replacementDispose).toHaveBeenCalledOnce();
+            await nextPrompt;
+        } finally {
+            releasedResume.resolve();
+            await runtime.reset().catch(() => undefined);
+            if (replacementDispose && !replacementDispose.mock.calls.length) await replacementDispose();
+        }
     });
 
     it('does not let an unknown terminal id claim a pending turn before its provider id is observed', async () => {
