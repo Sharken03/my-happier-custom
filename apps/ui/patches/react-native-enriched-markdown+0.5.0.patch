@@ -108,6 +108,100 @@ diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/c
      if (styleMap == null) return null
 
      return try {
+@@ -126,6 +126,17 @@
+ 
+     if (heightMode === YogaMeasureMode.AT_MOST) {
+       val maxHeight = PixelUtil.toDIPFromPixel(height)
++      // 8T DIAGNOSTIC: record when the AT_MOST bound actually discards measured height, so the
++      // paint path can show it. A paint-only marker: it never changes layout or measurement.
++      if (id != null) {
++        if (resultHeight > maxHeight + 0.5f) {
++          atMostClampDiagnostics[id] =
++            "AT_MOST klippet: malt " + Math.round(resultHeight) + " px, max " + Math.round(maxHeight) +
++              " px (" + Math.round(resultHeight - maxHeight) + " px mistet)"
++        } else {
++          atMostClampDiagnostics.remove(id)
++        }
++      }
+       val finalHeight = resultHeight.coerceAtMost(maxHeight)
+       return YogaMeasureOutput.make(
+         YogaMeasureOutput.getWidth(size),
+@@ -136,6 +147,11 @@
+     return size
+   }
+ 
++  /** 8T DIAGNOSTIC: marker for a bounded height that discarded part of the measured height. */
++  private val atMostClampDiagnostics = ConcurrentHashMap<Int, String>()
++
++  fun readAtMostClampDiagnostic(id: Int): String? = atMostClampDiagnostics[id]
++
+   fun updateFontScalingSettings(
+     viewId: Int,
+     allowFontScaling: Boolean,
+
+
+diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdown.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdown.kt
+--- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdown.kt
++++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdown.kt
+@@ -289,6 +289,25 @@
+       layoutSegments()
+     }
+ 
++    /**
++     * 8T DIAGNOSTIC: paints the AT_MOST clamp marker over the first line, for the markdown that is
++     * rendered as segments (tables and other split blocks). Paint only: layout stays untouched.
++     */
++    override fun dispatchDraw(canvas: android.graphics.Canvas) {
++      super.dispatchDraw(canvas)
++      val diagnostic = MeasurementStore.readAtMostClampDiagnostic(id) ?: return
++      val paint = diagnosticPaint
++      paint.textSize = 26f
++      paint.isAntiAlias = true
++      val textWidth = paint.measureText(diagnostic)
++      paint.color = 0xCCB00020.toInt()
++      canvas.drawRect(0f, 0f, textWidth + 12f, 36f, paint)
++      paint.color = 0xFFFFFFFF.toInt()
++      canvas.drawText(diagnostic, 6f, 26f, paint)
++    }
++
++    private val diagnosticPaint = android.graphics.Paint()
++
+     private fun layoutSegments() {
+       val containerWidth = width
+       if (containerWidth <= 0) return
+
+diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
+--- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
++++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
+@@ -290,8 +290,27 @@
+     override fun onDraw(canvas: Canvas) {
+       super.onDraw(canvas)
+       spoilerOverlayDrawer?.draw(canvas)
++      drawAtMostClampDiagnostic(canvas)
+     }
+ 
++    /**
++     * 8T DIAGNOSTIC: paints the AT_MOST clamp marker over the first line of the text. It is drawn
++     * in onDraw on purpose: it must not change the text, the measurement or the row height.
++     */
++    private fun drawAtMostClampDiagnostic(canvas: Canvas) {
++      val diagnostic = MeasurementStore.readAtMostClampDiagnostic(id) ?: return
++      val paint = diagnosticPaint
++      paint.textSize = 26f
++      paint.isAntiAlias = true
++      val textWidth = paint.measureText(diagnostic)
++      paint.color = 0xCCB00020.toInt()
++      canvas.drawRect(0f, 0f, textWidth + 12f, 36f, paint)
++      paint.color = 0xFFFFFFFF.toInt()
++      canvas.drawText(diagnostic, 6f, 26f, paint)
++    }
++
++    private val diagnosticPaint = android.graphics.Paint()
++
+     private fun stopSpoilerAnimations() {
+       spoilerOverlayDrawer?.stop()
+       spoilerOverlayDrawer = null
+
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/parser/Parser.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/parser/Parser.kt
 index 08b031d..d817f1b 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/parser/Parser.kt
