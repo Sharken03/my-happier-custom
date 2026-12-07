@@ -85,6 +85,7 @@ import {
     type DeferredTranscriptMarker,
     type DeferredTranscriptState,
 } from '@/sync/domains/session/realtime/deferredTranscriptState';
+import { traceTranscriptMerge } from '@/sync/domains/session/realtime/transcriptMergeTrace';
 import {
     clearDeferredSessionStateHydration,
     createDeferredSessionStateHydrationState,
@@ -7857,6 +7858,12 @@ class Sync {
       ): Promise<void> {
           const expectedMessageSeqs = readStaleTranscriptMessageSeqs(this.deferredTranscriptState, sessionId);
           const resolvedMessageIds = await this.fetchStaleTranscriptRegion(sessionId, staleSnapshot);
+          traceTranscriptMerge('stale-repair', () => ({
+              sessionId,
+              minSeq: staleSnapshot.minSeq,
+              requested: staleSnapshot.messageIds,
+              resolved: Array.from(resolvedMessageIds),
+          }));
           if (!staleSnapshot.messageIds.every((messageId) => resolvedMessageIds.has(messageId))) return;
           this.deferredTranscriptState = acknowledgeStaleTranscriptRepair(
               this.deferredTranscriptState,
@@ -7873,6 +7880,12 @@ class Sync {
               messageIds: repair.messageIds,
               messageSeqs: repair.messageSeqs,
           });
+          traceTranscriptMerge('changes-repair', () => ({
+              sessionId: repair.sessionId,
+              minSeq: repair.minSeq,
+              requested: repair.messageIds,
+              resolved: Array.from(resolvedMessageIds),
+          }));
           if (!repair.messageIds.every((messageId) => resolvedMessageIds.has(messageId))) {
               throw new Error('Durable transcript revision could not be materialized');
           }
@@ -7892,6 +7905,7 @@ class Sync {
 
 	          apiSocket.onStatusChange((status) => {
 	              this.socketStatus = status;
+                  traceTranscriptMerge('socket-status', () => ({ status }));
 	              if (status === 'connected') {
 	                  const shouldClosePostSubscriptionGap = this.postSubscriptionChangesCatchUpPending;
 	                  this.postSubscriptionChangesCatchUpPending = false;

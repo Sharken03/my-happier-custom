@@ -1,3 +1,4 @@
+import { traceTranscriptMerge } from '@/sync/domains/session/realtime/transcriptMergeTrace';
 import type { NormalizedMessage } from '@/sync/typesRaw';
 import { normalizeRawMessage } from '@/sync/typesRaw';
 import { computeNextSessionSeqFromUpdate } from '@/sync/domains/session/sequence/realtimeSessionSeq';
@@ -395,6 +396,12 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                 applySessions,
             });
         }
+        traceTranscriptMerge('durable-skip-replay', () => ({
+            sessionId,
+            messageId: rawMessage?.id ?? null,
+            seq: normalizedMessageSeq,
+            prevMaterializedMaxSeq,
+        }));
         if (inferLifecycle) {
             syncPerformanceTelemetry.count('sync.sessions.socket.newMessage.replaySkipped', {
                 prevMaterializedMaxSeq,
@@ -415,6 +422,18 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
         visible: sessionActivelyViewed,
         fullContentConsumerActive,
     });
+    traceTranscriptMerge('durable-route', () => ({
+        sessionId,
+        updateType,
+        messageId: rawMessage?.id ?? null,
+        seq: normalizedMessageSeq,
+        route: routeDecision.route,
+        reason: routeDecision.reason,
+        mode: realtimeProjectionMode,
+        visible: sessionActivelyViewed,
+        fullContentConsumerActive,
+        messagesLoaded: sessionMessagesLoaded,
+    }));
     recordDurableRealtimeRouteDecision({
         mode: realtimeProjectionMode,
         sessionId,
