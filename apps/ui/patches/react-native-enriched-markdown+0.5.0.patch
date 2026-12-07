@@ -102,10 +102,10 @@ index dceb56a..9e8c478 100644
        val containerWidth = width
        if (containerWidth <= 0) return
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
-index aa9614e..9d40ae4 100644
+index aa9614e..5f22f9d 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
-@@ -290,8 +290,27 @@ class EnrichedMarkdownText
+@@ -290,8 +290,54 @@ class EnrichedMarkdownText
      override fun onDraw(canvas: Canvas) {
        super.onDraw(canvas)
        spoilerOverlayDrawer?.draw(canvas)
@@ -117,7 +117,34 @@ index aa9614e..9d40ae4 100644
 +     * in onDraw on purpose: it must not change the text, the measurement or the row height.
 +     */
 +    private fun drawAtMostClampDiagnostic(canvas: Canvas) {
-+      val diagnostic = MeasurementStore.readAtMostClampDiagnostic(id) ?: return
++      val parts = ArrayList<String>(4)
++      MeasurementStore.readAtMostClampDiagnostic(id)?.let { parts.add(it) }
++
++      val layoutHeightPx = layout?.height ?: 0
++      val viewHeightPx = height
++      if (layoutHeightPx > 0 && layoutHeightPx - viewHeightPx > 1) {
++        parts.add(
++          "klippet " + (layoutHeightPx - viewHeightPx) + " px: visning " + viewHeightPx +
++            " px, layout " + layoutHeightPx + " px",
++        )
++      }
++
++      val measuredDip = MeasurementStore.readShadowMeasureHeightDip(id)
++      if (measuredDip != null && layoutHeightPx > 0) {
++        val paintedDip = com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(layoutHeightPx.toFloat())
++        val delta = Math.round(paintedDip - measuredDip)
++        if (Math.abs(delta) >= 1) {
++          parts.add("malet vs malt " + (if (delta > 0) "+" else "") + delta + " px")
++        }
++      }
++
++      val limit = maxLines
++      if (limit > 0 && parts.isNotEmpty()) {
++        parts.add("maxLines " + limit)
++      }
++
++      if (parts.isEmpty()) return
++      val diagnostic = parts.joinToString(" · ")
 +      val paint = diagnosticPaint
 +      paint.textSize = 26f
 +      paint.isAntiAlias = true
@@ -134,7 +161,7 @@ index aa9614e..9d40ae4 100644
        spoilerOverlayDrawer?.stop()
        spoilerOverlayDrawer = null
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
-index 0abbba9..878729a 100644
+index 0abbba9..422ba03 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
 @@ -4,7 +4,7 @@ import android.content.Context
@@ -146,8 +173,16 @@ index 0abbba9..878729a 100644
  import android.text.StaticLayout
  import android.text.TextPaint
  import android.util.Log
-@@ -126,6 +126,17 @@ object MeasurementStore {
+@@ -124,8 +124,25 @@ object MeasurementStore {
+     val size = getMeasureByIdInternal(context, id, width, props, splitTableSegments)
+     val resultHeight = YogaMeasureOutput.getHeight(size)
  
++    // 8T DIAGNOSTIC: keep the height Fabric was told, so the paint path can compare it with the
++    // height Android actually lays out.
++    if (id != null) {
++      shadowMeasureHeightDip[id] = resultHeight
++    }
++
      if (heightMode === YogaMeasureMode.AT_MOST) {
        val maxHeight = PixelUtil.toDIPFromPixel(height)
 +      // 8T DIAGNOSTIC: record when the AT_MOST bound actually discards measured height, so the
@@ -164,7 +199,7 @@ index 0abbba9..878729a 100644
        val finalHeight = resultHeight.coerceAtMost(maxHeight)
        return YogaMeasureOutput.make(
          YogaMeasureOutput.getWidth(size),
-@@ -136,6 +147,11 @@ object MeasurementStore {
+@@ -136,6 +153,16 @@ object MeasurementStore {
      return size
    }
  
@@ -173,10 +208,15 @@ index 0abbba9..878729a 100644
 +
 +  fun readAtMostClampDiagnostic(id: Int): String? = atMostClampDiagnostics[id]
 +
++  /** 8T DIAGNOSTIC: the height Fabric was told for a view, in DIP. */
++  private val shadowMeasureHeightDip = ConcurrentHashMap<Int, Float>()
++
++  fun readShadowMeasureHeightDip(id: Int): Float? = shadowMeasureHeightDip[id]
++
    fun updateFontScalingSettings(
      viewId: Int,
      allowFontScaling: Boolean,
-@@ -245,6 +261,7 @@ object MeasurementStore {
+@@ -245,6 +272,7 @@ object MeasurementStore {
        Md4cFlags(
          underline = props.getMapOrNull("md4cFlags").getBooleanOrDefault("underline", false),
          latexMath = FeatureFlags.IS_MATH_ENABLED && props.getMapOrNull("md4cFlags").getBooleanOrDefault("latexMath", true),
@@ -184,7 +224,7 @@ index 0abbba9..878729a 100644
        )
  
      val fontSize = getInitialFontSize(styleMap, context, allowFontScaling, fontScale, maxFontSizeMultiplier)
-@@ -295,6 +312,7 @@ object MeasurementStore {
+@@ -295,6 +323,7 @@ object MeasurementStore {
        Md4cFlags(
          underline = props.getMapOrNull("md4cFlags").getBooleanOrDefault("underline", false),
          latexMath = FeatureFlags.IS_MATH_ENABLED && props.getMapOrNull("md4cFlags").getBooleanOrDefault("latexMath", true),
@@ -192,7 +232,7 @@ index 0abbba9..878729a 100644
        )
      val allowTrailingMargin = props.getBooleanOrDefault("allowTrailingMargin", false)
      val propsHash = computePropsHash(props, allowFontScaling, fontScale, maxFontSizeMultiplier)
-@@ -418,7 +436,7 @@ object MeasurementStore {
+@@ -418,7 +447,7 @@ object MeasurementStore {
      md4cFlags: Md4cFlags,
      allowFontScaling: Boolean,
      maxFontSizeMultiplier: Float,
