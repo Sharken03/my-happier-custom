@@ -467,7 +467,7 @@ import {
 } from './engine/sessions/syncSessions';
 import { fetchAndApplyTargetWindowMessages, clearTargetWindowRequestEpochs } from './engine/sessions/fetchAndApplyTargetWindowMessages';
 import { fetchAndApplyTranscriptRepair } from './engine/sessions/fetchAndApplyTranscriptRepair';
-import { collectRunningToolRepairTargets } from './engine/sessions/collectRunningToolRepairTargets';
+import { collectOfflineRevisionRepairTargets } from './engine/sessions/collectOfflineRevisionRepairTargets';
 import {
     buildSessionListFetchHydrationTelemetryFields,
     type SessionListFetchHydrationTelemetrySource,
@@ -6196,7 +6196,7 @@ class Sync {
           }
           if (isCatchUpWork) {
               if (offlineForMs > 0 && shouldContinue()) {
-                  await this.repairRunningToolRowsAfterOffline(sessionId);
+                  await this.repairInPlaceRowsAfterOffline(sessionId);
               }
               this.markSocketOfflineCatchUpConsumedForSession(sessionId, offlineForMs);
           }
@@ -7837,18 +7837,18 @@ class Sync {
 
       /**
        * `afterSeq` catch-up does not read a row again after this device has its seq, and the
-       * changes feed keeps only the latest hint per session. So a tool result that was completed
-       * in place while the socket was down stays "running" here. Re-read those rows over
-       * HTTP after each offline catch-up, also before the socket is back; nothing is fetched
-       * when no tool is running.
+       * changes feed keeps only the latest hint per session. So a tool result or a streamed reply
+       * that was finished in place while the socket was down stays unfinished here. Re-read those
+       * rows over HTTP after each offline catch-up, also before the socket is back; nothing is
+       * fetched when no tool is running and no segment is streaming.
        */
-      private async repairRunningToolRowsAfterOffline(sessionId: string): Promise<void> {
-          const targets = collectRunningToolRepairTargets(storage.getState().sessionMessages[sessionId]?.reducerState);
+      private async repairInPlaceRowsAfterOffline(sessionId: string): Promise<void> {
+          const targets = collectOfflineRevisionRepairTargets(storage.getState().sessionMessages[sessionId]?.reducerState);
           if (!targets) return;
           try {
               await this.fetchStaleTranscriptRegion(sessionId, targets);
           } catch (error) {
-              log.log(`[sync] Running tool repair after offline failed for ${sessionId}: ${String(error)}`);
+              log.log(`[sync] In-place row repair after offline failed for ${sessionId}: ${String(error)}`);
           }
       }
 

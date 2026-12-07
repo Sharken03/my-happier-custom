@@ -197,6 +197,40 @@ describe('reducer (stream segment snapshots)', () => {
     const stored = state.messages.get(internalId) as any;
     expect(stored.text).toBe('Hello world');
     expect(stored.seq).toBe(5);
+    // A later repair page finds the row by its server id, not by the live segment id.
+    expect(stored.realID).toBe('server-1');
+  });
+
+  it('adopts the server row id when a newer committed snapshot replaces a live one', async () => {
+    vi.resetModules();
+    vi.unmock('./helpers/streamSegmentMeta');
+    const { createReducer, reducer } = await import('./reducer');
+    const state = createReducer();
+
+    const live: NormalizedMessage = {
+      id: 'local-1',
+      localId: 'local-1',
+      createdAt: 1_000,
+      role: 'agent',
+      content: [{ type: 'text', text: 'Hello', uuid: 'u1', parentUUID: null }],
+      isSidechain: false,
+      meta: buildStreamSegmentMeta({ segmentKind: 'assistant', updatedAtMs: 1_000 }) as any,
+    };
+    const res1 = reducer(state, [live], null);
+    const internalId = (res1.messages[0] as any).id as string;
+
+    const committed: NormalizedMessage = {
+      ...live,
+      id: 'server-1',
+      seq: 5,
+      content: [{ type: 'text', text: 'Hello world', uuid: 'u1', parentUUID: null }],
+      meta: buildStreamSegmentMeta({ segmentKind: 'assistant', updatedAtMs: 2_000 }) as any,
+    };
+    reducer(state, [committed], null);
+
+    const stored = state.messages.get(internalId) as any;
+    expect(stored.text).toBe('Hello world');
+    expect(stored.realID).toBe('server-1');
   });
 
   it('upserts thinking stream segments by localId and replaces snapshot text', async () => {

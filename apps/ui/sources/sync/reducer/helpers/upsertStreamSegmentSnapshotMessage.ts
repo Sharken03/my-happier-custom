@@ -77,10 +77,16 @@ export function upsertStreamSegmentSnapshotMessage(args: Readonly<{
         // is the segment's place in the transcript; without it the segment sorts after every
         // sequenced message.
         const shouldAdoptSeq = nextSeq !== null && (prev.seq === null || nextSeq > prev.seq);
+        // A live snapshot carries the segment's local id. The first sequenced snapshot names the
+        // server row, which later repair pages are matched against.
+        const shouldAdoptRealId = nextSeq !== null
+            && (prev.seq === null || nextSeq >= prev.seq)
+            && prev.realID !== args.realID;
         if (!shouldApplyStreamSegmentSnapshotUpdate({ prev, nextText, nextMeta: args.meta, nextSeq })) {
             const rejectedPrevSeq = prev.seq ?? null;
-            if (shouldAdoptSeq) {
-                prev.seq = nextSeq;
+            if (shouldAdoptSeq || shouldAdoptRealId) {
+                if (shouldAdoptSeq) prev.seq = nextSeq;
+                if (shouldAdoptRealId) prev.realID = args.realID;
                 args.markChanged(existingId);
             }
             trace(shouldAdoptSeq ? 'reject-stale-adopt-seq' : 'reject-stale', prev, rejectedPrevSeq);
@@ -92,10 +98,13 @@ export function upsertStreamSegmentSnapshotMessage(args: Readonly<{
         const shouldApplyBlockIndex =
             prev.transcriptBlockIndex == null
             && nextBlockIndex !== null;
-        if (hasChanges || shouldApplyBlockIndex || shouldAdoptSeq) {
+        if (hasChanges || shouldApplyBlockIndex || shouldAdoptSeq || shouldAdoptRealId) {
             prev.text = nextText;
             if (shouldAdoptSeq) {
                 prev.seq = nextSeq;
+            }
+            if (shouldAdoptRealId) {
+                prev.realID = args.realID;
             }
             if (shouldApplyBlockIndex) {
                 prev.transcriptBlockIndex = nextBlockIndex;
