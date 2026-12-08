@@ -120,7 +120,7 @@ index dceb56a..9de638f 100644
        val containerWidth = width
        if (containerWidth <= 0) return
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
-index aa9614e..2d8341d 100644
+index aa9614e..bff4931 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 @@ -226,7 +226,22 @@ class EnrichedMarkdownText
@@ -167,7 +167,7 @@ index aa9614e..2d8341d 100644
        }
      }
  
-@@ -290,8 +305,119 @@ class EnrichedMarkdownText
+@@ -290,8 +305,130 @@ class EnrichedMarkdownText
      override fun onDraw(canvas: Canvas) {
        super.onDraw(canvas)
        spoilerOverlayDrawer?.draw(canvas)
@@ -227,6 +227,17 @@ index aa9614e..2d8341d 100644
 +            0
 +          }
 +        val endsWithNewline = paintedText.isNotEmpty() && paintedText[paintedText.length - 1] == '\n'
++        val spanNames =
++          if (paintedText is android.text.Spanned) {
++            paintedText
++              .getSpans(0, paintedText.length, Any::class.java)
++              .map { it.javaClass.simpleName }
++              .distinct()
++              .sorted()
++              .joinToString(",")
++          } else {
++            "-"
++          }
 +        val lhValue =
 +          if (paintedText is android.text.Spanned) {
 +            paintedText
@@ -238,7 +249,7 @@ index aa9614e..2d8341d 100644
 +          }
 +        parts.add(
 +          "lse " + lineSpacingExtra + ", lsm " + lineSpacingMultiplier + ", ts " + textSize + ", lhspans " + lhSpans +
-+            ", mb " + mbSpans + ", nl " + endsWithNewline + ", lhv " + lhValue,
++            ", mb " + mbSpans + ", lhv " + lhValue + ", spans " + spanNames,
 +        )
 +        parts.add("malet: w " + laidOut.width + ", linjer " + laidOut.lineCount)
 +        parts.add("malt: " + (MeasurementStore.readMeasureInfo(id) ?: "?"))
