@@ -45,6 +45,7 @@ import {
     type BottomFollowWriteSchedulerEffect,
     type BottomFollowWriteSchedulerState,
 } from '@/components/sessions/transcript/viewport/bottomFollow/writeScheduler';
+import { planContentGrowthSettleReconfirmArm } from '@/components/sessions/transcript/viewport/bottomFollow/contentGrowthSettleReconfirm';
 import { useExplicitJumpWriteBarrier } from '@/components/sessions/transcript/viewport/bottomFollow/explicitJumpWriteBarrier';
 import type {
     TranscriptUserScrollIntentOwner,
@@ -1333,6 +1334,14 @@ export function useTranscriptBottomFollowHost(deps: TranscriptBottomFollowHostDe
         requestBottomFollowScheduledWrite,
     );
 
+    const contentGrowthSettleTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    const clearContentGrowthSettleTimer = React.useCallback(() => {
+        if (contentGrowthSettleTimerRef.current === null) return;
+        clearTimeout(contentGrowthSettleTimerRef.current);
+        contentGrowthSettleTimerRef.current = null;
+    }, []);
+    React.useEffect(() => clearContentGrowthSettleTimer, [clearContentGrowthSettleTimer]);
+
     const applyScheduledContentGrowthLiveTailCommand = React.useCallback((
         params: Readonly<{
             effect: ContentGrowthLiveTailCommandApplyEffect | null;
@@ -1348,10 +1357,32 @@ export function useTranscriptBottomFollowHost(deps: TranscriptBottomFollowHostDe
             params.nativePrevFollowAtBottom,
             'content-growth',
         );
+        // 8T: re-confirm once after the growth settles. During streaming the growth write can land
+        // before the list has measured the new content, leaving the viewport short of the bottom
+        // while the user is still parked there. A single deferred pin closes that gap; it is gated
+        // on the user still wanting the live tail, so a manual scroll away is never overridden.
+        clearContentGrowthSettleTimer();
+        const settleArm = planContentGrowthSettleReconfirmArm({ wantsLiveTail: wantsPinnedRef.current });
+        if (settleArm) {
+            const settleReason = params.effect.reason;
+            const settleNativePrevFollowAtBottom = params.nativePrevFollowAtBottom;
+            contentGrowthSettleTimerRef.current = setTimeout(() => {
+                contentGrowthSettleTimerRef.current = null;
+                if (!wantsPinnedRef.current) return;
+                requestBottomFollowScheduledWrite(
+                    null,
+                    settleReason,
+                    settleNativePrevFollowAtBottom,
+                    'settle-reconfirm',
+                );
+            }, settleArm.delayMs);
+        }
         return true;
     }, [
+        clearContentGrowthSettleTimer,
         requestBottomFollowScheduledWrite,
         sessionId,
+        wantsPinnedRef,
     ]);
 
     const requestAutomaticLiveTailPin = React.useCallback((
