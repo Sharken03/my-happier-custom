@@ -120,7 +120,7 @@ index dceb56a..9de638f 100644
        val containerWidth = width
        if (containerWidth <= 0) return
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
-index aa9614e..75380cb 100644
+index aa9614e..3499473 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 @@ -226,7 +226,22 @@ class EnrichedMarkdownText
@@ -175,13 +175,13 @@ index aa9614e..75380cb 100644
        }
      }
  
-@@ -290,8 +312,130 @@ class EnrichedMarkdownText
+@@ -290,8 +312,138 @@ class EnrichedMarkdownText
      override fun onDraw(canvas: Canvas) {
        super.onDraw(canvas)
        spoilerOverlayDrawer?.draw(canvas)
 +      drawAtMostClampDiagnostic(canvas)
-     }
- 
++    }
++
 +    /**
 +     * 8T DIAGNOSTIC: paints the AT_MOST clamp marker over the first line of the text. It is drawn
 +     * in onDraw on purpose: it must not change the text, the measurement or the row height.
@@ -201,9 +201,17 @@ index aa9614e..75380cb 100644
 +      }
 +
 +      if (laidOut != null && laidOut.lineCount > 0) {
-+        val lineHeightPx = laidOut.getLineBottom(0) - laidOut.getLineTop(0)
 +        if (parts.isNotEmpty()) {
-+          parts.add("linjer " + laidOut.lineCount + ", linjeh " + lineHeightPx + " px")
++          val firstLine = laidOut.getLineBottom(0) - laidOut.getLineTop(0)
++          val secondLine =
++            if (laidOut.lineCount > 1) laidOut.getLineBottom(1) - laidOut.getLineTop(1) else 0
++          val lastLine =
++            if (laidOut.lineCount > 2) {
++              laidOut.getLineBottom(laidOut.lineCount - 1) - laidOut.getLineTop(laidOut.lineCount - 1)
++            } else {
++              0
++            }
++          parts.add("linjer " + laidOut.lineCount + ", l0 " + firstLine + ", l1 " + secondLine + ", lN " + lastLine)
 +        }
 +      }
 +
@@ -257,7 +265,7 @@ index aa9614e..75380cb 100644
 +          }
 +        parts.add(
 +          "lse " + lineSpacingExtra + ", lsm " + lineSpacingMultiplier + ", ts " + textSize + ", lhspans " + lhSpans +
-+            ", mb " + mbSpans + ", lhv " + lhValue + ", spans " + spanNames,
++            ", mb " + mbSpans + ", lhv " + lhValue,
 +        )
 +        parts.add("malet: w " + laidOut.width + ", linjer " + laidOut.lineCount)
 +        parts.add("malt: " + (MeasurementStore.readMeasureInfo(id) ?: "?"))
@@ -297,8 +305,8 @@ index aa9614e..75380cb 100644
 +      rows.forEachIndexed { index, row ->
 +        canvas.drawText(row, 6f, rowHeight * index + 22f, paint)
 +      }
-+    }
-+
+     }
+ 
 +    private val diagnosticPaint = android.graphics.Paint()
 +
 +    private var trimmedTrailingCount = 0
