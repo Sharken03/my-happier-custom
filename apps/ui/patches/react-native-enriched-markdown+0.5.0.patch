@@ -120,7 +120,7 @@ index dceb56a..9de638f 100644
        val containerWidth = width
        if (containerWidth <= 0) return
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
-index aa9614e..e037ea4 100644
+index aa9614e..2d8341d 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 @@ -226,7 +226,22 @@ class EnrichedMarkdownText
@@ -167,7 +167,7 @@ index aa9614e..e037ea4 100644
        }
      }
  
-@@ -290,8 +305,110 @@ class EnrichedMarkdownText
+@@ -290,8 +305,119 @@ class EnrichedMarkdownText
      override fun onDraw(canvas: Canvas) {
        super.onDraw(canvas)
        spoilerOverlayDrawer?.draw(canvas)
@@ -227,9 +227,18 @@ index aa9614e..e037ea4 100644
 +            0
 +          }
 +        val endsWithNewline = paintedText.isNotEmpty() && paintedText[paintedText.length - 1] == '\n'
++        val lhValue =
++          if (paintedText is android.text.Spanned) {
++            paintedText
++              .getSpans(0, paintedText.length, com.swmansion.enriched.markdown.spans.LineHeightSpan::class.java)
++              .firstOrNull()
++              ?.lineHeightPx ?: -1
++          } else {
++            -1
++          }
 +        parts.add(
 +          "lse " + lineSpacingExtra + ", lsm " + lineSpacingMultiplier + ", ts " + textSize + ", lhspans " + lhSpans +
-+            ", mb " + mbSpans + ", nl " + endsWithNewline,
++            ", mb " + mbSpans + ", nl " + endsWithNewline + ", lhv " + lhValue,
 +        )
 +        parts.add("malet: w " + laidOut.width + ", linjer " + laidOut.lineCount)
 +        parts.add("malt: " + (MeasurementStore.readMeasureInfo(id) ?: "?"))
@@ -434,6 +443,20 @@ index d638126..eeb9a32 100644
    }
  
    /** Removes trailing newlines and captures the margin of the final element. */
+diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/spans/LineHeightSpan.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/spans/LineHeightSpan.kt
+index c230681..744b0b0 100644
+--- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/spans/LineHeightSpan.kt
++++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/spans/LineHeightSpan.kt
+@@ -10,6 +10,9 @@ class LineHeightSpan(
+ ) : AndroidLineHeightSpan {
+   private val lineHeight: Int = ceil(height.toDouble()).toInt()
+ 
++  // 8T DIAGNOSTIC: the resolved line height, so the marker can show what the paint path uses.
++  val lineHeightPx: Int get() = lineHeight
++
+   override fun chooseHeight(
+     text: CharSequence?,
+     start: Int,
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/MarkdownViewManagerUtils.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/MarkdownViewManagerUtils.kt
 index 9f3152d..38fd365 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/MarkdownViewManagerUtils.kt
