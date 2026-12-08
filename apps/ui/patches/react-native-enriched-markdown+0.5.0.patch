@@ -102,7 +102,7 @@ index dceb56a..9e8c478 100644
        val containerWidth = width
        if (containerWidth <= 0) return
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
-index aa9614e..781f347 100644
+index aa9614e..5b2e46d 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 @@ -226,7 +226,22 @@ class EnrichedMarkdownText
@@ -149,13 +149,13 @@ index aa9614e..781f347 100644
        }
      }
  
-@@ -290,8 +305,88 @@ class EnrichedMarkdownText
+@@ -290,8 +305,97 @@ class EnrichedMarkdownText
      override fun onDraw(canvas: Canvas) {
        super.onDraw(canvas)
        spoilerOverlayDrawer?.draw(canvas)
 +      drawAtMostClampDiagnostic(canvas)
-+    }
-+
+     }
+ 
 +    /**
 +     * 8T DIAGNOSTIC: paints the AT_MOST clamp marker over the first line of the text. It is drawn
 +     * in onDraw on purpose: it must not change the text, the measurement or the row height.
@@ -191,6 +191,15 @@ index aa9614e..781f347 100644
 +      }
 +
 +      if (parts.isNotEmpty() && laidOut != null) {
++        val lhSpans =
++          if (text is android.text.Spanned) {
++            text.getSpans(0, text.length, com.swmansion.enriched.markdown.spans.LineHeightSpan::class.java).size
++          } else {
++            0
++          }
++        parts.add(
++          "lse " + lineSpacingExtra + ", lsm " + lineSpacingMultiplier + ", ts " + textSize + ", lhspans " + lhSpans,
++        )
 +        parts.add("malet: w " + laidOut.width + ", linjer " + laidOut.lineCount)
 +        parts.add("malt: " + (MeasurementStore.readMeasureInfo(id) ?: "?"))
 +      }
@@ -229,8 +238,8 @@ index aa9614e..781f347 100644
 +      rows.forEachIndexed { index, row ->
 +        canvas.drawText(row, 6f, rowHeight * index + 22f, paint)
 +      }
-     }
- 
++    }
++
 +    private val diagnosticPaint = android.graphics.Paint()
 +
 +    private var trimmedTrailingCount = 0
