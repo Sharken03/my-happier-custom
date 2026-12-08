@@ -336,6 +336,9 @@ function LegendListTranscriptRendererInner<TItem>(
     // see host-side keyboard/pointer intent. While live, verifyLanding never writes residuals.
     const userScrollIntent = props.webDomObservation.userScrollIntent;
     const lastDragEndAtMsRef = React.useRef(Number.NEGATIVE_INFINITY);
+    const quietAtEndRecheckTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    // Native offset at the start of a drag that released a held-end owner; null otherwise.
+    const dragFromHeldEndOffsetRef = React.useRef<number | null>(null);
     const lastUserMomentumEndAtMsRef = React.useRef(Number.NEGATIVE_INFINITY);
     const webTouchVerticalCoordinateRef = React.useRef<TouchVerticalCoordinate | null>(null);
     const lastViewportHeightRef = React.useRef<number | null>(null);
@@ -2346,6 +2349,12 @@ function LegendListTranscriptRendererInner<TItem>(
         props.platformInteractionProps?.onWheel?.(event);
     }, [affirmWebHeldEndFromTowardEndInput, invalidateNativePhysicalViewportCapture, isWebFrame, props.platformInteractionProps, props.webDomObservation, releaseHeldScrollIntent, userScrollIntent]);
 
+    const cancelQuietAtEndRecheck = React.useCallback(() => {
+        if (quietAtEndRecheckTimerRef.current === null) return;
+        clearTimeout(quietAtEndRecheckTimerRef.current);
+        quietAtEndRecheckTimerRef.current = null;
+    }, []);
+
     const handleLegendScrollBeginDrag = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         invalidateNativePhysicalViewportCapture();
         lastUserInteractionAtMsRef.current = Date.now();
@@ -2358,23 +2367,63 @@ function LegendListTranscriptRendererInner<TItem>(
             });
         }
         if (!isWebFrame) {
+            cancelQuietAtEndRecheck();
+            const dragStartOffset = legendListRef.current?.getState().scroll;
+            dragFromHeldEndOffsetRef.current = heldScrollIntentRef.current?.kind === 'end'
+                && typeof dragStartOffset === 'number'
+                && Number.isFinite(dragStartOffset)
+                ? dragStartOffset
+                : null;
             // A genuine native drag is the analog of the web wheel release: it overrides
             // any held-tail intent and cancels the in-flight settle window so the user's drag
             // detaches normally. Ending the drag at the tail re-latches through the next
-            // at-end observation.
+            // at-end observation, or through the quiet re-check after the drag ends.
             releaseHeldScrollIntent();
         }
         props.onScrollBeginDrag?.(event);
-    }, [invalidateNativePhysicalViewportCapture, isWebFrame, props.onScrollBeginDrag, props.webDomObservation, releaseHeldScrollIntent, userScrollIntent]);
+    }, [cancelQuietAtEndRecheck, invalidateNativePhysicalViewportCapture, isWebFrame, props.onScrollBeginDrag, props.webDomObservation, releaseHeldScrollIntent, userScrollIntent]);
+
+    // A native drag releases held-end at its start. A drag that ends at the bottom clamp
+    // without a bottomward movement (an overscroll pull) emits no scroll event, and Legend's
+    // at-end listeners fire only on change: both observations it could get land inside the
+    // input-suppression window and skip the latch. A streaming reply can also grow the tail
+    // during that window, so `isAtEnd` is no proof either. Check once more after the window:
+    // a reader whose offset never left the drag's held-end origin still owns the tail.
+    const scheduleQuietAtEndRecheck = React.useCallback(() => {
+        if (isWebFrame) return;
+        cancelQuietAtEndRecheck();
+        quietAtEndRecheckTimerRef.current = setTimeout(() => {
+            quietAtEndRecheckTimerRef.current = null;
+            const originOffset = dragFromHeldEndOffsetRef.current;
+            const offset = legendListRef.current?.getState().scroll;
+            if (
+                originOffset !== null
+                && heldScrollIntentRef.current === null
+                && !suppressAutoEndLatchRef.current
+                && !isUserScrollInputLive()
+                && typeof offset === 'number'
+                && Math.abs(offset - originOffset) < 1
+            ) {
+                dragFromHeldEndOffsetRef.current = null;
+                // The drag's 'user' cause had no movement to explain; later tail growth is layout.
+                pendingViewportCauseRef.current = 'layout';
+                latchHeldEndIntent();
+                return;
+            }
+            emitRendererAtEndState();
+        }, LEGEND_USER_SCROLL_WRITE_SUPPRESSION_MS + 1);
+    }, [cancelQuietAtEndRecheck, emitRendererAtEndState, isUserScrollInputLive, isWebFrame, latchHeldEndIntent]);
+    React.useEffect(() => cancelQuietAtEndRecheck, [cancelQuietAtEndRecheck]);
 
     const handleLegendScrollEndDrag = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         if (userScrollIntent.isGestureActive()) {
             lastDragEndAtMsRef.current = Date.now();
             lastUserInteractionAtMsRef.current = Date.now();
             userScrollIntent.setGestureActive({ active: false, atMs: Date.now(), gesture: 'drag' });
+            scheduleQuietAtEndRecheck();
         }
         props.onScrollEndDrag?.(event);
-    }, [props.onScrollEndDrag, userScrollIntent]);
+    }, [props.onScrollEndDrag, scheduleQuietAtEndRecheck, userScrollIntent]);
 
     const handleLegendMomentumScrollBegin = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         const nowMs = Date.now();
@@ -2392,9 +2441,10 @@ function LegendListTranscriptRendererInner<TItem>(
             lastUserMomentumEndAtMsRef.current = Date.now();
             lastUserInteractionAtMsRef.current = Date.now();
             userScrollIntent.setGestureActive({ active: false, atMs: Date.now(), gesture: 'momentum' });
+            scheduleQuietAtEndRecheck();
         }
         props.onMomentumScrollEnd?.(event);
-    }, [props.onMomentumScrollEnd, userScrollIntent]);
+    }, [props.onMomentumScrollEnd, scheduleQuietAtEndRecheck, userScrollIntent]);
 
     const handleLegendTouchStart = React.useCallback((event: unknown) => {
         if (isWebFrame) {
