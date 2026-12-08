@@ -120,7 +120,7 @@ index dceb56a..9de638f 100644
        val containerWidth = width
        if (containerWidth <= 0) return
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
-index aa9614e..bff4931 100644
+index aa9614e..75380cb 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 @@ -226,7 +226,22 @@ class EnrichedMarkdownText
@@ -147,7 +147,7 @@ index aa9614e..bff4931 100644
  
        if (movementMethod !is LinkLongPressMovementMethod) {
          movementMethod = LinkLongPressMovementMethod.createInstance()
-@@ -236,7 +251,7 @@ class EnrichedMarkdownText
+@@ -236,17 +251,24 @@ class EnrichedMarkdownText
          span.registerTextView(this)
        }
  
@@ -156,7 +156,15 @@ index aa9614e..bff4931 100644
  
        layoutManager.invalidateLayout()
        accessibilityHelper.invalidateAccessibilityItems()
-@@ -245,8 +260,8 @@ class EnrichedMarkdownText
+ 
++      // 8T FIX: the painted layout can be built before every metric span is in place, which leaves
++      // the text laid out taller per line than the style asks for. Re-run layout once spans are set.
++      mainHandler.post {
++        requestLayout()
++        invalidate()
++      }
++
+       if (streamingAnimation) {
          if (fadeAnimator == null) {
            fadeAnimator = TailFadeInAnimator(this)
          }
@@ -167,7 +175,7 @@ index aa9614e..bff4931 100644
        }
      }
  
-@@ -290,8 +305,130 @@ class EnrichedMarkdownText
+@@ -290,8 +312,130 @@ class EnrichedMarkdownText
      override fun onDraw(canvas: Canvas) {
        super.onDraw(canvas)
        spoilerOverlayDrawer?.draw(canvas)
