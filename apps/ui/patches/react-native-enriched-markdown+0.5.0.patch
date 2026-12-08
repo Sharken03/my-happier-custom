@@ -102,7 +102,7 @@ index dceb56a..9e8c478 100644
        val containerWidth = width
        if (containerWidth <= 0) return
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
-index aa9614e..91ba0ab 100644
+index aa9614e..5b3e570 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 @@ -226,7 +226,22 @@ class EnrichedMarkdownText
@@ -149,7 +149,7 @@ index aa9614e..91ba0ab 100644
        }
      }
  
-@@ -290,8 +305,68 @@ class EnrichedMarkdownText
+@@ -290,8 +305,88 @@ class EnrichedMarkdownText
      override fun onDraw(canvas: Canvas) {
        super.onDraw(canvas)
        spoilerOverlayDrawer?.draw(canvas)
@@ -190,6 +190,11 @@ index aa9614e..91ba0ab 100644
 +        }
 +      }
 +
++      if (parts.isNotEmpty() && laidOut != null) {
++        parts.add("malet: w " + laidOut.width + ", linjer " + laidOut.lineCount)
++        parts.add("malt: " + MeasurementStore.readLastMeasureInfo())
++      }
++
 +      val limit = maxLines
 +      if (limit > 0 && limit != Int.MAX_VALUE && parts.isNotEmpty()) {
 +        parts.add("maxLines " + limit)
@@ -202,13 +207,28 @@ index aa9614e..91ba0ab 100644
 +      if (parts.isEmpty()) return
 +      val diagnostic = parts.joinToString(" · ")
 +      val paint = diagnosticPaint
-+      paint.textSize = 24f
++      paint.textSize = 22f
 +      paint.isAntiAlias = true
-+      val textWidth = paint.measureText(diagnostic)
++      val maxWidth = width.toFloat() - 16f
++      val needsTwoRows = paint.measureText(diagnostic) > maxWidth
++      val rows =
++        if (needsTwoRows) {
++          val half = parts.size / 2
++          listOf(
++            parts.subList(0, half).joinToString(" · "),
++            parts.subList(half, parts.size).joinToString(" · "),
++          )
++        } else {
++          listOf(diagnostic)
++        }
++      val rowHeight = 30f
++      val fullWidth = rows.maxOf { paint.measureText(it) } + 12f
 +      paint.color = 0xCCB00020.toInt()
-+      canvas.drawRect(0f, 0f, textWidth + 12f, 34f, paint)
++      canvas.drawRect(0f, 0f, minOf(fullWidth, maxWidth + 16f), rowHeight * rows.size, paint)
 +      paint.color = 0xFFFFFFFF.toInt()
-+      canvas.drawText(diagnostic, 6f, 24f, paint)
++      rows.forEachIndexed { index, row ->
++        canvas.drawText(row, 6f, rowHeight * index + 22f, paint)
++      }
      }
  
 +    private val diagnosticPaint = android.graphics.Paint()
@@ -219,7 +239,7 @@ index aa9614e..91ba0ab 100644
        spoilerOverlayDrawer?.stop()
        spoilerOverlayDrawer = null
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
-index 0abbba9..422ba03 100644
+index 0abbba9..96c4757 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
 @@ -4,7 +4,7 @@ import android.content.Context
@@ -257,7 +277,7 @@ index 0abbba9..422ba03 100644
        val finalHeight = resultHeight.coerceAtMost(maxHeight)
        return YogaMeasureOutput.make(
          YogaMeasureOutput.getWidth(size),
-@@ -136,6 +153,16 @@ object MeasurementStore {
+@@ -136,6 +153,22 @@ object MeasurementStore {
      return size
    }
  
@@ -271,10 +291,16 @@ index 0abbba9..422ba03 100644
 +
 +  fun readShadowMeasureHeightDip(id: Int): Float? = shadowMeasureHeightDip[id]
 +
++  /** 8T DIAGNOSTIC: width, line count and height of the most recent measurement. */
++  @Volatile
++  private var lastMeasureInfo: String = ""
++
++  fun readLastMeasureInfo(): String = lastMeasureInfo
++
    fun updateFontScalingSettings(
      viewId: Int,
      allowFontScaling: Boolean,
-@@ -245,6 +272,7 @@ object MeasurementStore {
+@@ -245,6 +278,7 @@ object MeasurementStore {
        Md4cFlags(
          underline = props.getMapOrNull("md4cFlags").getBooleanOrDefault("underline", false),
          latexMath = FeatureFlags.IS_MATH_ENABLED && props.getMapOrNull("md4cFlags").getBooleanOrDefault("latexMath", true),
@@ -282,7 +308,7 @@ index 0abbba9..422ba03 100644
        )
  
      val fontSize = getInitialFontSize(styleMap, context, allowFontScaling, fontScale, maxFontSizeMultiplier)
-@@ -295,6 +323,7 @@ object MeasurementStore {
+@@ -295,6 +329,7 @@ object MeasurementStore {
        Md4cFlags(
          underline = props.getMapOrNull("md4cFlags").getBooleanOrDefault("underline", false),
          latexMath = FeatureFlags.IS_MATH_ENABLED && props.getMapOrNull("md4cFlags").getBooleanOrDefault("latexMath", true),
@@ -290,7 +316,7 @@ index 0abbba9..422ba03 100644
        )
      val allowTrailingMargin = props.getBooleanOrDefault("allowTrailingMargin", false)
      val propsHash = computePropsHash(props, allowFontScaling, fontScale, maxFontSizeMultiplier)
-@@ -418,7 +447,7 @@ object MeasurementStore {
+@@ -418,7 +453,7 @@ object MeasurementStore {
      md4cFlags: Md4cFlags,
      allowFontScaling: Boolean,
      maxFontSizeMultiplier: Float,
@@ -299,6 +325,16 @@ index 0abbba9..422ba03 100644
      if (styleMap == null) return null
  
      return try {
+@@ -525,6 +560,9 @@ object MeasurementStore {
+           }
+         }.build()
+ 
++    // 8T DIAGNOSTIC: remember what the measurement side did, so the paint path can show it.
++    lastMeasureInfo = "w " + widthPx + ", linjer " + layout.lineCount + ", h " + layout.height + " px"
++
+     // Find the widest line to get the actual content width
+     val maxLineWidth =
+       (0 until layout.lineCount)
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/parser/Parser.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/parser/Parser.kt
 index 08b031d..d817f1b 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/parser/Parser.kt
