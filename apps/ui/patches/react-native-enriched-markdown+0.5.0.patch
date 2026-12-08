@@ -102,7 +102,7 @@ index dceb56a..9e8c478 100644
        val containerWidth = width
        if (containerWidth <= 0) return
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
-index aa9614e..5b3e570 100644
+index aa9614e..781f347 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 @@ -226,7 +226,22 @@ class EnrichedMarkdownText
@@ -192,7 +192,7 @@ index aa9614e..5b3e570 100644
 +
 +      if (parts.isNotEmpty() && laidOut != null) {
 +        parts.add("malet: w " + laidOut.width + ", linjer " + laidOut.lineCount)
-+        parts.add("malt: " + MeasurementStore.readLastMeasureInfo())
++        parts.add("malt: " + (MeasurementStore.readMeasureInfo(id) ?: "?"))
 +      }
 +
 +      val limit = maxLines
@@ -239,7 +239,7 @@ index aa9614e..5b3e570 100644
        spoilerOverlayDrawer?.stop()
        spoilerOverlayDrawer = null
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
-index 0abbba9..96c4757 100644
+index 0abbba9..4542e95 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
 @@ -4,7 +4,7 @@ import android.content.Context
@@ -251,7 +251,11 @@ index 0abbba9..96c4757 100644
  import android.text.StaticLayout
  import android.text.TextPaint
  import android.util.Log
-@@ -124,8 +124,25 @@ object MeasurementStore {
+@@ -121,11 +121,29 @@ object MeasurementStore {
+       return YogaMeasureOutput.make(PixelUtil.toDIPFromPixel(width), 0f)
+     }
+ 
++    pendingMeasureId = id
      val size = getMeasureByIdInternal(context, id, width, props, splitTableSegments)
      val resultHeight = YogaMeasureOutput.getHeight(size)
  
@@ -277,7 +281,7 @@ index 0abbba9..96c4757 100644
        val finalHeight = resultHeight.coerceAtMost(maxHeight)
        return YogaMeasureOutput.make(
          YogaMeasureOutput.getWidth(size),
-@@ -136,6 +153,22 @@ object MeasurementStore {
+@@ -136,6 +154,24 @@ object MeasurementStore {
      return size
    }
  
@@ -291,16 +295,18 @@ index 0abbba9..96c4757 100644
 +
 +  fun readShadowMeasureHeightDip(id: Int): Float? = shadowMeasureHeightDip[id]
 +
-+  /** 8T DIAGNOSTIC: width, line count and height of the most recent measurement. */
-+  @Volatile
-+  private var lastMeasureInfo: String = ""
++  /** 8T DIAGNOSTIC: width, line count and height of the measurement, per view. */
++  private val measureInfo = ConcurrentHashMap<Int, String>()
 +
-+  fun readLastMeasureInfo(): String = lastMeasureInfo
++  @Volatile
++  private var pendingMeasureId: Int? = null
++
++  fun readMeasureInfo(id: Int): String? = measureInfo[id]
 +
    fun updateFontScalingSettings(
      viewId: Int,
      allowFontScaling: Boolean,
-@@ -245,6 +278,7 @@ object MeasurementStore {
+@@ -245,6 +281,7 @@ object MeasurementStore {
        Md4cFlags(
          underline = props.getMapOrNull("md4cFlags").getBooleanOrDefault("underline", false),
          latexMath = FeatureFlags.IS_MATH_ENABLED && props.getMapOrNull("md4cFlags").getBooleanOrDefault("latexMath", true),
@@ -308,7 +314,7 @@ index 0abbba9..96c4757 100644
        )
  
      val fontSize = getInitialFontSize(styleMap, context, allowFontScaling, fontScale, maxFontSizeMultiplier)
-@@ -295,6 +329,7 @@ object MeasurementStore {
+@@ -295,6 +332,7 @@ object MeasurementStore {
        Md4cFlags(
          underline = props.getMapOrNull("md4cFlags").getBooleanOrDefault("underline", false),
          latexMath = FeatureFlags.IS_MATH_ENABLED && props.getMapOrNull("md4cFlags").getBooleanOrDefault("latexMath", true),
@@ -316,7 +322,7 @@ index 0abbba9..96c4757 100644
        )
      val allowTrailingMargin = props.getBooleanOrDefault("allowTrailingMargin", false)
      val propsHash = computePropsHash(props, allowFontScaling, fontScale, maxFontSizeMultiplier)
-@@ -418,7 +453,7 @@ object MeasurementStore {
+@@ -418,7 +456,7 @@ object MeasurementStore {
      md4cFlags: Md4cFlags,
      allowFontScaling: Boolean,
      maxFontSizeMultiplier: Float,
@@ -325,12 +331,15 @@ index 0abbba9..96c4757 100644
      if (styleMap == null) return null
  
      return try {
-@@ -525,6 +560,9 @@ object MeasurementStore {
+@@ -525,6 +563,12 @@ object MeasurementStore {
            }
          }.build()
  
 +    // 8T DIAGNOSTIC: remember what the measurement side did, so the paint path can show it.
-+    lastMeasureInfo = "w " + widthPx + ", linjer " + layout.lineCount + ", h " + layout.height + " px"
++    val infoId = pendingMeasureId
++    if (infoId != null) {
++      measureInfo[infoId] = "w " + widthPx + ", linjer " + layout.lineCount + ", h " + layout.height + " px"
++    }
 +
      // Find the widest line to get the actual content width
      val maxLineWidth =
