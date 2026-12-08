@@ -120,7 +120,7 @@ index dceb56a..9de638f 100644
        val containerWidth = width
        if (containerWidth <= 0) return
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
-index aa9614e..3499473 100644
+index aa9614e..73274e5 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 @@ -226,7 +226,22 @@ class EnrichedMarkdownText
@@ -175,7 +175,7 @@ index aa9614e..3499473 100644
        }
      }
  
-@@ -290,8 +312,138 @@ class EnrichedMarkdownText
+@@ -290,8 +312,142 @@ class EnrichedMarkdownText
      override fun onDraw(canvas: Canvas) {
        super.onDraw(canvas)
        spoilerOverlayDrawer?.draw(canvas)
@@ -267,6 +267,10 @@ index aa9614e..3499473 100644
 +          "lse " + lineSpacingExtra + ", lsm " + lineSpacingMultiplier + ", ts " + textSize + ", lhspans " + lhSpans +
 +            ", mb " + mbSpans + ", lhv " + lhValue,
 +        )
++        val firstLineH = laidOut.getLineBottom(0) - laidOut.getLineTop(0)
++        val secondLineH =
++          if (laidOut.lineCount > 1) laidOut.getLineBottom(1) - laidOut.getLineTop(1) else 0
++        parts.add("l0 " + firstLineH + ", l1 " + secondLineH)
 +        parts.add("malet: w " + laidOut.width + ", linjer " + laidOut.lineCount)
 +        parts.add("malt: " + (MeasurementStore.readMeasureInfo(id) ?: "?"))
 +      }
