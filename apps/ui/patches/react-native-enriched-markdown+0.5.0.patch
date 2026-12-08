@@ -102,7 +102,7 @@ index dceb56a..9e8c478 100644
        val containerWidth = width
        if (containerWidth <= 0) return
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
-index aa9614e..e4ca555 100644
+index aa9614e..f738112 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 @@ -226,7 +226,22 @@ class EnrichedMarkdownText
@@ -122,7 +122,7 @@ index aa9614e..e4ca555 100644
 +        if (end == styledText.length) {
 +          styledText
 +        } else {
-+          android.text.SpannableString(styledText, 0, end)
++          android.text.SpannableStringBuilder(styledText, 0, end)
 +        }
 +
 +      text = painted
