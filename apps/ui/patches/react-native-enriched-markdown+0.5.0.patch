@@ -643,10 +643,10 @@ index bcf8738..7eca1ce 100644
  
    try {
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/TextViewSetup.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/TextViewSetup.kt
-index 1feab30..dce3a88 100644
+index 1feab30..2b9ef67 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/TextViewSetup.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/TextViewSetup.kt
-@@ -6,9 +6,11 @@ import android.view.textclassifier.TextClassifier
+@@ -6,10 +6,19 @@ import android.view.textclassifier.TextClassifier
  import androidx.appcompat.widget.AppCompatTextView
  import androidx.core.view.ViewCompat
  import com.swmansion.enriched.markdown.accessibility.AccessibleMarkdownTextView
@@ -656,8 +656,16 @@ index 1feab30..dce3a88 100644
    setBackgroundColor(Color.TRANSPARENT)
 +  setSpannableFactory(MarkdownSpannableFactory)
    includeFontPadding = false
++  // 8T FIX: the Fabric measurement builds its StaticLayout with BREAK_STRATEGY_HIGH_QUALITY and no
++  // hyphenation. Keep the painted view on the exact same settings, otherwise a long paragraph can
++  // wrap into one more line than the measurement counted and the last line gets clipped.
++  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
++    breakStrategy = android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY
++    hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
++  }
    movementMethod = LinkLongPressMovementMethod.createInstance()
    setTextIsSelectable(true)
+   customSelectionActionModeCallback = createSelectionActionModeCallback(this)
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/TableContainerView.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/TableContainerView.kt
 index a9c6f6d..b00e5ed 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/TableContainerView.kt
