@@ -102,10 +102,54 @@ index dceb56a..9e8c478 100644
        val containerWidth = width
        if (containerWidth <= 0) return
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
-index aa9614e..5f22f9d 100644
+index aa9614e..e4ca555 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
-@@ -290,8 +290,54 @@ class EnrichedMarkdownText
+@@ -226,7 +226,22 @@ class EnrichedMarkdownText
+     private fun applyRenderedText(styledText: CharSequence) {
+       val tailStart = previousTextLength
+ 
+-      text = styledText
++      // 8T FIX: a trailing newline makes Android lay out an extra empty line, while the Fabric
++      // measurement does not count it, so the row ends up 1-2 lines too short and the tail is
++      // clipped. Paint the text without trailing blank lines.
++      var end = styledText.length
++      while (end > 0 && (styledText[end - 1] == '\n' || styledText[end - 1] == ' ')) {
++        end--
++      }
++      trimmedTrailingCount = styledText.length - end
++      val painted: CharSequence =
++        if (end == styledText.length) {
++          styledText
++        } else {
++          android.text.SpannableString(styledText, 0, end)
++        }
++
++      text = painted
+ 
+       if (movementMethod !is LinkLongPressMovementMethod) {
+         movementMethod = LinkLongPressMovementMethod.createInstance()
+@@ -236,7 +251,7 @@ class EnrichedMarkdownText
+         span.registerTextView(this)
+       }
+ 
+-      spoilerOverlayDrawer = SpoilerOverlayDrawer.setupIfNeeded(this, styledText, spoilerOverlayDrawer, spoilerOverlay)
++      spoilerOverlayDrawer = SpoilerOverlayDrawer.setupIfNeeded(this, painted, spoilerOverlayDrawer, spoilerOverlay)
+ 
+       layoutManager.invalidateLayout()
+       accessibilityHelper.invalidateAccessibilityItems()
+@@ -245,8 +260,8 @@ class EnrichedMarkdownText
+         if (fadeAnimator == null) {
+           fadeAnimator = TailFadeInAnimator(this)
+         }
+-        fadeAnimator?.animate(tailStart, styledText.length)
+-        previousTextLength = styledText.length
++        fadeAnimator?.animate(tailStart, painted.length)
++        previousTextLength = painted.length
+       }
+     }
+ 
+@@ -290,8 +305,66 @@ class EnrichedMarkdownText
      override fun onDraw(canvas: Canvas) {
        super.onDraw(canvas)
        spoilerOverlayDrawer?.draw(canvas)
@@ -120,7 +164,8 @@ index aa9614e..5f22f9d 100644
 +      val parts = ArrayList<String>(4)
 +      MeasurementStore.readAtMostClampDiagnostic(id)?.let { parts.add(it) }
 +
-+      val layoutHeightPx = layout?.height ?: 0
++      val laidOut = layout
++      val layoutHeightPx = laidOut?.height ?: 0
 +      val viewHeightPx = height
 +      if (layoutHeightPx > 0 && layoutHeightPx - viewHeightPx > 1) {
 +        parts.add(
@@ -129,12 +174,17 @@ index aa9614e..5f22f9d 100644
 +        )
 +      }
 +
++      if (laidOut != null && laidOut.lineCount > 0) {
++        val lineHeightPx = laidOut.getLineBottom(0) - laidOut.getLineTop(0)
++        parts.add("linjer " + laidOut.lineCount + ", linjeh " + lineHeightPx + " px")
++      }
++
 +      val measuredDip = MeasurementStore.readShadowMeasureHeightDip(id)
 +      if (measuredDip != null && layoutHeightPx > 0) {
 +        val paintedDip = com.facebook.react.uimanager.PixelUtil.toDIPFromPixel(layoutHeightPx.toFloat())
 +        val delta = Math.round(paintedDip - measuredDip)
 +        if (Math.abs(delta) >= 1) {
-+          parts.add("malet vs malt " + (if (delta > 0) "+" else "") + delta + " px")
++          parts.add("malet-malt " + (if (delta > 0) "+" else "") + delta + " dp")
 +        }
 +      }
 +
@@ -143,19 +193,25 @@ index aa9614e..5f22f9d 100644
 +        parts.add("maxLines " + limit)
 +      }
 +
++      if (trimmedTrailingCount > 0 && parts.isNotEmpty()) {
++        parts.add("trimmet " + trimmedTrailingCount)
++      }
++
 +      if (parts.isEmpty()) return
 +      val diagnostic = parts.joinToString(" · ")
 +      val paint = diagnosticPaint
-+      paint.textSize = 26f
++      paint.textSize = 24f
 +      paint.isAntiAlias = true
 +      val textWidth = paint.measureText(diagnostic)
 +      paint.color = 0xCCB00020.toInt()
-+      canvas.drawRect(0f, 0f, textWidth + 12f, 36f, paint)
++      canvas.drawRect(0f, 0f, textWidth + 12f, 34f, paint)
 +      paint.color = 0xFFFFFFFF.toInt()
-+      canvas.drawText(diagnostic, 6f, 26f, paint)
++      canvas.drawText(diagnostic, 6f, 24f, paint)
 +    }
 +
 +    private val diagnosticPaint = android.graphics.Paint()
++
++    private var trimmedTrailingCount = 0
 +
      private fun stopSpoilerAnimations() {
        spoilerOverlayDrawer?.stop()
