@@ -28,7 +28,8 @@ GitHub keeps only the newest waiting run.
 | prefix | size | owner of retention |
 |---|---|---|
 | `modules-v1-<os>-<arch>-<node>-<libc>-<tree>-<scope>-<lockfile hash>` | ~1.6 GB per scope | `publish/action.yml` → `scripts/ci/prune-build-caches.mjs` |
-| `setup-java-…-gradle-<hash>` / `setup-gradle-…` | ~2.9 GB | same prune step, keeps the newest 1 |
+| `gradle-app-v1-<yarn.lock hash>` | ~2.9 GB | `publish/action.yml`, keeps the newest 1 |
+| `setup-java-…-gradle-<hash>` / `setup-gradle-…` | legacy | prune script, keeps the newest 1; nothing writes it since 8/12-2026 |
 | `metro-<kind>-v1-…`, `ccache-<kind>-v1-…` | 100-1000 MB | `publish/action.yml`, keeps the newest 1 per kind |
 | `sherpa-onnx-android-v1.12.25` | 69 MB | nobody, it never rotates |
 
@@ -45,7 +46,7 @@ normal push run:
 
 | | with cache | without cache (`cache-disabled`) |
 |---|---|---|
-| `Setup Gradle (with cache)` | 104 s | 5 s |
+| `Setup Gradle (with cache)` (now `Restore Gradle cache`) | 104 s | 5 s |
 | `Gradle assembleRelease` | 271 s | **failed after 45 s** |
 | result | published (the 403 below is unrelated) | `Could not resolve com.google.code.gson:gson:2.9.1 … Received status code 429` |
 
@@ -62,6 +63,29 @@ cache). Two things to know when using it:
   one — a dispatch therefore cancels a queued push run (it happened to `45719164446`).
 - A cache that is disabled also means the *modules* cache shows its real miss cost in the same
   run: 346 s, against 63 s for a manifest hit.
+
+## Gradle cache: saved only by a successful build (8/12-2026)
+
+From 5/12 to 8/12-2026 `Gradle assembleRelease` took 700-1040 s instead of ~270 s. The upstream
+merge of 5/12 changed the `*.gradle` files, so setup-gradle's key (`setup-java-…-gradle-5f209e…`)
+was new. The first try of run `47505219908` failed after 45 s with the Maven Central error above,
+and setup-gradle's post step saved the Gradle User Home anyway: 169 MB instead of 2.9 GB. The key
+then existed, so no later run wrote it again (`Entry not saved: entry with key already exists`).
+Each build took 277 tasks from the cache instead of 641.
+
+`build-app.yml` now owns the cache with `actions/cache/restore` and `actions/cache/save`
+(setup-gradle runs with `cache-disabled: true`):
+
+- Key `gradle-app-v1-<yarn.lock hash>`; the prefix fallback restores the previous entry after a
+  lockfile change, so a new key does not start cold. A second fallback, `setup-java-Linux-x64-gradle-`,
+  seeded the first entry from setup-gradle's last one (same paths, so the same cache version).
+- After a lockfile change two Gradle entries exist until the publish step deletes the older one.
+- Save runs only on `success()`, only on `sharken/8t`, and only when the key is new. A failed
+  save continues, so it cannot cost the APK.
+- The Gradle daemon is stopped and the `modules-2` lock files are removed before the save.
+
+The cache holds the build cache of the key's first successful build. Native modules that a patch
+changes later compile again in each build until `yarn.lock` changes.
 
 ## Publish 403
 

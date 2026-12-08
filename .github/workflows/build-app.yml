@@ -207,18 +207,34 @@ jobs:
           key: ccache-app-v1-${{ github.run_id }}
           restore-keys: ccache-app-v1-
 
-      - name: Setup Gradle (with cache)
+      # setup-gradle's own cache is off: its post step saves even when the build failed, and a key
+      # that exists is never written again. On 5/12-2026 a run that failed after 45 s (Maven
+      # Central) saved a 169 MB entry under a new key, and every later build ran 356 more tasks
+      # (+7-13 min). The two steps below own the Gradle cache instead.
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
-          # The MIT provider on actions/cache; its key hashes all *.gradle files, node_modules included.
-          cache-provider: basic
-          # Only sharken/8t (the default branch) writes the Gradle cache; other branches read it.
-          cache-read-only: ${{ github.ref != 'refs/heads/sharken/8t' }}
-          # A dispatch can skip the cache to measure what restoring it is worth: it costs ~80 s
-          # here and holds ~2.9 GB of the 10 GB repository budget, which only pays off if the
-          # assemble step is more than that slower without it. Push runs always use the cache
-          # (they have no inputs, and the event check keeps a null input from disabling it).
-          cache-disabled: ${{ github.event_name == 'workflow_dispatch' && inputs.gradle_cache == false }}
+          cache-disabled: true
+
+      # Gradle User Home (~2.9 GB: dependencies, transforms, local build cache). The key changes
+      # only with yarn.lock, and the prefix fallback restores the previous entry after a change,
+      # so a new key does not start cold (a cold build fails on Maven Central's rate limit).
+      # The setup-java- fallback seeds the first gradle-app-v1 entry from setup-gradle's last
+      # entry (same two paths, so the same cache version).
+      # A dispatch with gradle_cache=false skips restore and save to measure what the cache is
+      # worth; push runs always use it (the event check keeps a null input from disabling it).
+      - name: Restore Gradle cache
+        id: gradle-cache
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.gradle_cache }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ${{ env.GRADLE_USER_HOME || '~/.gradle' }}/caches
+            ${{ env.GRADLE_USER_HOME || '~/.gradle' }}/wrapper
+          key: gradle-app-v1-${{ hashFiles('yarn.lock') }}
+          restore-keys: |
+            gradle-app-v1-
+            setup-java-Linux-x64-gradle-
 
       # The last fallback restores a cache from another lockfile or patch set. That is safe:
       # Metro keys each file by its content and the transform config, so changed files miss.
@@ -416,6 +432,29 @@ jobs:
         with:
           path: /tmp/metro-cache
           key: metro-app-v1-${{ hashFiles('yarn.lock', 'apps/ui/babel.config.js', 'apps/ui/metro.config.js', 'apps/ui/patches/**', '.github/workflows/build-app.yml') }}-${{ github.run_id }}
+
+      # Only a successful build on sharken/8t saves, and only when the key is new (an exact hit
+      # is already stored). The daemon is stopped first so no lock file is saved as held.
+      # A failed save must not cost the APK, so both steps continue on error.
+      - name: Stop Gradle before saving its cache
+        if: ${{ success() && github.ref == 'refs/heads/sharken/8t' && steps.gradle-cache.outcome == 'success' && steps.gradle-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        working-directory: apps/ui/android
+        run: |
+          ./gradlew --stop || true
+          home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+          rm -f "$home/caches/modules-2/modules-2.lock" "$home/caches/modules-2/gc.properties"
+          du -sh "$home/caches" "$home/wrapper" 2>/dev/null || true
+
+      - name: Save Gradle cache
+        if: ${{ success() && github.ref == 'refs/heads/sharken/8t' && steps.gradle-cache.outcome == 'success' && steps.gradle-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ${{ env.GRADLE_USER_HOME || '~/.gradle' }}/caches
+            ${{ env.GRADLE_USER_HOME || '~/.gradle' }}/wrapper
+          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
       - name: Verify and stage APK
         id: verify
