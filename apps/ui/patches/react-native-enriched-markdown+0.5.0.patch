@@ -72,10 +72,10 @@ index 16137fa..0eb4004 100644
          if (permissiveAutolinksField) {
            md4cFlags.permissiveAutolinks = env->GetBooleanField(flags, permissiveAutolinksField) == JNI_TRUE;
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdown.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdown.kt
-index dceb56a..9e8c478 100644
+index dceb56a..9de638f 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdown.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdown.kt
-@@ -289,6 +289,25 @@ class EnrichedMarkdown
+@@ -289,6 +289,43 @@ class EnrichedMarkdown
        layoutSegments()
      }
  
@@ -85,7 +85,25 @@ index dceb56a..9e8c478 100644
 +     */
 +    override fun dispatchDraw(canvas: android.graphics.Canvas) {
 +      super.dispatchDraw(canvas)
-+      val diagnostic = MeasurementStore.readAtMostClampDiagnostic(id) ?: return
++      val parts = ArrayList<String>(3)
++      MeasurementStore.readAtMostClampDiagnostic(id)?.let { parts.add(it) }
++      var contentBottom = 0
++      for (index in 0 until childCount) {
++        val child = getChildAt(index)
++        val margin = (child.layoutParams as? android.view.ViewGroup.MarginLayoutParams)?.bottomMargin ?: 0
++        contentBottom = maxOf(contentBottom, child.bottom + margin)
++      }
++      if (contentBottom > height + 1) {
++        parts.add(
++          "klippet " + (contentBottom - height) + " px: visning " + height +
++            ", segmenter " + contentBottom + " px (n " + childCount + ")",
++        )
++      }
++      if (parts.isNotEmpty()) {
++        parts.add("malt: " + (MeasurementStore.readMeasureInfo(id) ?: "?"))
++      }
++      if (parts.isEmpty()) return
++      val diagnostic = parts.joinToString(" · ")
 +      val paint = diagnosticPaint
 +      paint.textSize = 26f
 +      paint.isAntiAlias = true
