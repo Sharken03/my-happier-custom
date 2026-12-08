@@ -1342,6 +1342,33 @@ export function useTranscriptBottomFollowHost(deps: TranscriptBottomFollowHostDe
     }, []);
     React.useEffect(() => clearContentGrowthSettleTimer, [clearContentGrowthSettleTimer]);
 
+    // 8T: re-confirm once after the content settles. Both the growth command and a raw hot-tail
+    // height bump can write before the list has measured the new text, leaving the viewport short
+    // of the bottom while the reader is still parked there. One deferred pin closes that gap; it is
+    // gated on the reader still wanting the live tail, so a manual scroll away is never overridden.
+    const armContentGrowthSettleReconfirm = React.useCallback((
+        reason: TranscriptViewportTelemetryScrollReason,
+        nativePrevFollowAtBottom: boolean,
+    ) => {
+        clearContentGrowthSettleTimer();
+        const settleArm = planContentGrowthSettleReconfirmArm({ wantsLiveTail: wantsPinnedRef.current });
+        if (!settleArm) return;
+        contentGrowthSettleTimerRef.current = setTimeout(() => {
+            contentGrowthSettleTimerRef.current = null;
+            if (!wantsPinnedRef.current) return;
+            requestBottomFollowScheduledWrite(
+                null,
+                reason,
+                nativePrevFollowAtBottom,
+                'settle-reconfirm',
+            );
+        }, settleArm.delayMs);
+    }, [
+        clearContentGrowthSettleTimer,
+        requestBottomFollowScheduledWrite,
+        wantsPinnedRef,
+    ]);
+
     const applyScheduledContentGrowthLiveTailCommand = React.useCallback((
         params: Readonly<{
             effect: ContentGrowthLiveTailCommandApplyEffect | null;
@@ -1357,32 +1384,12 @@ export function useTranscriptBottomFollowHost(deps: TranscriptBottomFollowHostDe
             params.nativePrevFollowAtBottom,
             'content-growth',
         );
-        // 8T: re-confirm once after the growth settles. During streaming the growth write can land
-        // before the list has measured the new content, leaving the viewport short of the bottom
-        // while the user is still parked there. A single deferred pin closes that gap; it is gated
-        // on the user still wanting the live tail, so a manual scroll away is never overridden.
-        clearContentGrowthSettleTimer();
-        const settleArm = planContentGrowthSettleReconfirmArm({ wantsLiveTail: wantsPinnedRef.current });
-        if (settleArm) {
-            const settleReason = params.effect.reason;
-            const settleNativePrevFollowAtBottom = params.nativePrevFollowAtBottom;
-            contentGrowthSettleTimerRef.current = setTimeout(() => {
-                contentGrowthSettleTimerRef.current = null;
-                if (!wantsPinnedRef.current) return;
-                requestBottomFollowScheduledWrite(
-                    null,
-                    settleReason,
-                    settleNativePrevFollowAtBottom,
-                    'settle-reconfirm',
-                );
-            }, settleArm.delayMs);
-        }
+        armContentGrowthSettleReconfirm(params.effect.reason, params.nativePrevFollowAtBottom);
         return true;
     }, [
-        clearContentGrowthSettleTimer,
+        armContentGrowthSettleReconfirm,
         requestBottomFollowScheduledWrite,
         sessionId,
-        wantsPinnedRef,
     ]);
 
     const requestAutomaticLiveTailPin = React.useCallback((
@@ -1542,7 +1549,13 @@ export function useTranscriptBottomFollowHost(deps: TranscriptBottomFollowHostDe
         if (nativeHotTailHeightRef.current === normalizedHeight) return;
         nativeHotTailHeightRef.current = normalizedHeight;
         pinNativeLiveTailForHotTailHeightRef.current?.(normalizedHeight);
-    }, []);
+        // The native pin above can fire before the grown text is measured. Re-confirm once the
+        // height has been quiet for the settle window, so streaming text stays above the composer.
+        // Only where the app owns the write: with a renderer-owned continuous follow the renderer
+        // already maintains the tail and a second writer would fight it.
+        if (Platform.OS === 'web' || !usesNativeFlashListBottomMaintenance) return;
+        armContentGrowthSettleReconfirm('content-size-change', true);
+    }, [armContentGrowthSettleReconfirm, usesNativeFlashListBottomMaintenance]);
 
     React.useEffect(() => {
         return () => {
