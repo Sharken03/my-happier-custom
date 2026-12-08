@@ -102,7 +102,7 @@ index dceb56a..9e8c478 100644
        val containerWidth = width
        if (containerWidth <= 0) return
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
-index aa9614e..f738112 100644
+index aa9614e..91ba0ab 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 @@ -226,7 +226,22 @@ class EnrichedMarkdownText
@@ -149,13 +149,13 @@ index aa9614e..f738112 100644
        }
      }
  
-@@ -290,8 +305,66 @@ class EnrichedMarkdownText
+@@ -290,8 +305,68 @@ class EnrichedMarkdownText
      override fun onDraw(canvas: Canvas) {
        super.onDraw(canvas)
        spoilerOverlayDrawer?.draw(canvas)
 +      drawAtMostClampDiagnostic(canvas)
-     }
- 
++    }
++
 +    /**
 +     * 8T DIAGNOSTIC: paints the AT_MOST clamp marker over the first line of the text. It is drawn
 +     * in onDraw on purpose: it must not change the text, the measurement or the row height.
@@ -176,7 +176,9 @@ index aa9614e..f738112 100644
 +
 +      if (laidOut != null && laidOut.lineCount > 0) {
 +        val lineHeightPx = laidOut.getLineBottom(0) - laidOut.getLineTop(0)
-+        parts.add("linjer " + laidOut.lineCount + ", linjeh " + lineHeightPx + " px")
++        if (parts.isNotEmpty()) {
++          parts.add("linjer " + laidOut.lineCount + ", linjeh " + lineHeightPx + " px")
++        }
 +      }
 +
 +      val measuredDip = MeasurementStore.readShadowMeasureHeightDip(id)
@@ -189,7 +191,7 @@ index aa9614e..f738112 100644
 +      }
 +
 +      val limit = maxLines
-+      if (limit > 0 && parts.isNotEmpty()) {
++      if (limit > 0 && limit != Int.MAX_VALUE && parts.isNotEmpty()) {
 +        parts.add("maxLines " + limit)
 +      }
 +
@@ -207,8 +209,8 @@ index aa9614e..f738112 100644
 +      canvas.drawRect(0f, 0f, textWidth + 12f, 34f, paint)
 +      paint.color = 0xFFFFFFFF.toInt()
 +      canvas.drawText(diagnostic, 6f, 24f, paint)
-+    }
-+
+     }
+ 
 +    private val diagnosticPaint = android.graphics.Paint()
 +
 +    private var trimmedTrailingCount = 0
