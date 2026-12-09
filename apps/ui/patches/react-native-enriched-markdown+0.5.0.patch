@@ -71,8 +71,95 @@ index 16137fa..0eb4004 100644
          jfieldID permissiveAutolinksField = env->GetFieldID(flagsClass, "permissiveAutolinks", "Z");
          if (permissiveAutolinksField) {
            md4cFlags.permissiveAutolinks = env->GetBooleanField(flags, permissiveAutolinksField) == JNI_TRUE;
+diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
+index aa9614e..058fb3b 100644
+--- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
++++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
+@@ -290,6 +290,82 @@ class EnrichedMarkdownText
+     override fun onDraw(canvas: Canvas) {
+       super.onDraw(canvas)
+       spoilerOverlayDrawer?.draw(canvas)
++      drawClipDiagnostic(canvas)
++    }
++
++    private val diagnosticPaint = android.graphics.Paint()
++    private var lastLoggedDiagnostic: String? = null
++
++    /**
++     * 8T DIAGNOSTIC: when the painted text is taller than the view, compare the painted layout
++     * with the last measurement of this view, line by line. Paint and log only: it never changes
++     * the text, the measurement or the row height.
++     */
++    private fun drawClipDiagnostic(canvas: Canvas) {
++      val laidOut = layout ?: return
++      val contentHeight = height - compoundPaddingTop - compoundPaddingBottom
++      val clipped = laidOut.height - contentHeight
++      if (clipped <= 1) return
++
++      val parts = ArrayList<String>(8)
++      parts.add("klippet " + clipped + " px: visning " + height + "x" + width + ", malet h " + laidOut.height)
++      parts.add(
++        "malet: w " + laidOut.width + ", linjer " + laidOut.lineCount + ", len " + text.length +
++          ", " + laidOut.javaClass.simpleName + ", ts " + paint.textSize + ", pad " + compoundPaddingLeft +
++          "/" + compoundPaddingRight + ", bs " + breakStrategy + ", hy " + hyphenationFrequency +
++          ", flags " + paint.flags + ", loc " + paint.textLocale,
++      )
++      parts.add(MeasurementStore.readYogaInfo(id) ?: "yoga ?")
++      val infos = MeasurementStore.readMeasureInfos(id)
++      if (infos.isEmpty()) parts.add("malt: ?")
++      for (info in infos) {
++        parts.add(
++          "malt(" + info.source + "): w " + info.widthPx + " (" + info.maxWidth + "), linjer " + info.lineEnds.size +
++            ", h " + info.heightPx + ", len " + info.textLength + ", ts " + info.textSize,
++        )
++        val shared = minOf(info.lineEnds.size, laidOut.lineCount)
++        var firstDiff = -1
++        for (line in 0 until shared) {
++          if (info.lineEnds[line] != laidOut.getLineEnd(line)) {
++            firstDiff = line
++            break
++          }
++        }
++        if (firstDiff >= 0) {
++          val start = laidOut.getLineStart(firstDiff)
++          val paintedEnd = laidOut.getLineEnd(firstDiff)
++          val snippet = text.subSequence(maxOf(start, paintedEnd - 24), paintedEnd).toString().replace('\n', '|')
++          parts.add(
++            "  " + info.source + " linje " + firstDiff + ": slut malet " + paintedEnd + " / malt " + info.lineEnds[firstDiff] +
++              ", bredde malet " + laidOut.getLineWidth(firstDiff) + " / malt " + info.lineWidths[firstDiff] +
++              ", tekst '" + snippet + "'",
++          )
++        } else {
++          parts.add("  " + info.source + ": ingen linjeforskel i de første " + shared + " linjer")
++        }
++      }
++      val lastLine = laidOut.lineCount - 1
++      parts.add(
++        "sidste linje malet h " + (laidOut.getLineBottom(lastLine) - laidOut.getLineTop(lastLine)) +
++          ", top " + laidOut.getLineTop(lastLine),
++      )
++
++      val message = parts.joinToString(" · ")
++      if (message != lastLoggedDiagnostic) {
++        lastLoggedDiagnostic = message
++        Log.w("8TMD", "id " + id + " " + message)
++      }
++
++      val markerPaint = diagnosticPaint
++      markerPaint.textSize = 22f
++      markerPaint.isAntiAlias = true
++      val rowHeight = 28f
++      markerPaint.color = 0xDDB00020.toInt()
++      canvas.drawRect(0f, 0f, width.toFloat(), rowHeight * parts.size + 6f, markerPaint)
++      markerPaint.color = 0xFFFFFFFF.toInt()
++      parts.forEachIndexed { index, row ->
++        canvas.drawText(row, 6f, rowHeight * index + 22f, markerPaint)
++      }
+     }
+ 
+     private fun stopSpoilerAnimations() {
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
-index 0abbba9..da6385a 100644
+index 0abbba9..aa5a5be 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
 @@ -4,7 +4,7 @@ import android.content.Context
@@ -84,7 +171,87 @@ index 0abbba9..da6385a 100644
  import android.text.StaticLayout
  import android.text.TextPaint
  import android.util.Log
-@@ -245,6 +245,7 @@ object MeasurementStore {
+@@ -96,6 +96,8 @@ object MeasurementStore {
+     val existingHash = cached?.markdownHash ?: 0
+     val paintParams = PaintParams(paint.typeface ?: Typeface.DEFAULT, paint.textSize)
+ 
++    pendingMeasureId = id
++    pendingMeasureSource = "store"
+     val newSize = measure(width, spannable, paint)
+     data[id] = MeasurementParams(width, newSize, spannable, paintParams, existingHash)
+     return oldSize != newSize
+@@ -121,8 +123,14 @@ object MeasurementStore {
+       return YogaMeasureOutput.make(PixelUtil.toDIPFromPixel(width), 0f)
+     }
+ 
++    pendingMeasureId = id
++    pendingMeasureSource = if (splitTableSegments) "yoga-split" else "yoga"
+     val size = getMeasureByIdInternal(context, id, width, props, splitTableSegments)
+     val resultHeight = YogaMeasureOutput.getHeight(size)
++    // 8T DIAGNOSTIC: the size and mode Fabric used for this view.
++    if (id != null) {
++      yogaInfo[id] = "yoga w " + width + " px, h " + Math.round(resultHeight) + " dp, mode " + heightMode
++    }
+ 
+     if (heightMode === YogaMeasureMode.AT_MOST) {
+       val maxHeight = PixelUtil.toDIPFromPixel(height)
+@@ -136,6 +144,55 @@ object MeasurementStore {
+     return size
+   }
+ 
++  /** 8T DIAGNOSTIC: what the last measurement of a view laid out. Paint-only use, never layout. */
++  class MeasureInfo(
++    val source: String,
++    val maxWidth: Float,
++    val widthPx: Int,
++    val heightPx: Int,
++    val textLength: Int,
++    val textSize: Float,
++    val lineEnds: IntArray,
++    val lineWidths: FloatArray,
++  )
++
++  private val measureInfo = ConcurrentHashMap<String, MeasureInfo>()
++  private val yogaInfo = ConcurrentHashMap<Int, String>()
++
++  @Volatile
++  private var pendingMeasureId: Int? = null
++
++  @Volatile
++  private var pendingMeasureSource: String = "?"
++
++  /** The last measurement of a view per source ("yoga", "yoga-split", "store"). */
++  fun readMeasureInfos(id: Int): List<MeasureInfo> =
++    listOf("yoga", "yoga-split", "store").mapNotNull { measureInfo["$id/$it"] }
++
++  fun readYogaInfo(id: Int): String? = yogaInfo[id]
++
++  private fun recordMeasureInfo(
++    maxWidth: Float,
++    widthPx: Int,
++    layout: StaticLayout,
++    text: CharSequence,
++    paint: TextPaint,
++  ) {
++    val infoId = pendingMeasureId ?: return
++    val count = layout.lineCount
++    measureInfo["$infoId/$pendingMeasureSource"] =
++      MeasureInfo(
++        source = pendingMeasureSource,
++        maxWidth = maxWidth,
++        widthPx = widthPx,
++        heightPx = layout.height,
++        textLength = text.length,
++        textSize = paint.textSize,
++        lineEnds = IntArray(count) { layout.getLineEnd(it) },
++        lineWidths = FloatArray(count) { layout.getLineWidth(it) },
++      )
++  }
++
+   fun updateFontScalingSettings(
+     viewId: Int,
+     allowFontScaling: Boolean,
+@@ -245,6 +302,7 @@ object MeasurementStore {
        Md4cFlags(
          underline = props.getMapOrNull("md4cFlags").getBooleanOrDefault("underline", false),
          latexMath = FeatureFlags.IS_MATH_ENABLED && props.getMapOrNull("md4cFlags").getBooleanOrDefault("latexMath", true),
@@ -92,7 +259,7 @@ index 0abbba9..da6385a 100644
        )
  
      val fontSize = getInitialFontSize(styleMap, context, allowFontScaling, fontScale, maxFontSizeMultiplier)
-@@ -295,6 +296,7 @@ object MeasurementStore {
+@@ -295,6 +353,7 @@ object MeasurementStore {
        Md4cFlags(
          underline = props.getMapOrNull("md4cFlags").getBooleanOrDefault("underline", false),
          latexMath = FeatureFlags.IS_MATH_ENABLED && props.getMapOrNull("md4cFlags").getBooleanOrDefault("latexMath", true),
@@ -100,7 +267,7 @@ index 0abbba9..da6385a 100644
        )
      val allowTrailingMargin = props.getBooleanOrDefault("allowTrailingMargin", false)
      val propsHash = computePropsHash(props, allowFontScaling, fontScale, maxFontSizeMultiplier)
-@@ -418,7 +420,7 @@ object MeasurementStore {
+@@ -418,7 +477,7 @@ object MeasurementStore {
      md4cFlags: Md4cFlags,
      allowFontScaling: Boolean,
      maxFontSizeMultiplier: Float,
@@ -109,6 +276,23 @@ index 0abbba9..da6385a 100644
      if (styleMap == null) return null
  
      return try {
+@@ -489,6 +548,7 @@ object MeasurementStore {
+     }
+ 
+     val layout = builder.build()
++    recordMeasureInfo(maxWidth, safeWidth, layout, content, paint)
+     val measuredHeight = layout.height.toFloat()
+ 
+     // Calculate actual content width (widest line)
+@@ -525,6 +585,8 @@ object MeasurementStore {
+           }
+         }.build()
+ 
++    recordMeasureInfo(maxWidth, widthPx, layout, content, paint)
++
+     // Find the widest line to get the actual content width
+     val maxLineWidth =
+       (0 until layout.lineCount)
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/parser/Parser.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/parser/Parser.kt
 index 08b031d..d817f1b 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/parser/Parser.kt
