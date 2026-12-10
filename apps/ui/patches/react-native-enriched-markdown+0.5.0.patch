@@ -72,10 +72,10 @@ index 16137fa..0eb4004 100644
          if (permissiveAutolinksField) {
            md4cFlags.permissiveAutolinks = env->GetBooleanField(flags, permissiveAutolinksField) == JNI_TRUE;
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
-index aa9614e..058fb3b 100644
+index aa9614e..46adf80 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/EnrichedMarkdownText.kt
-@@ -290,6 +290,82 @@ class EnrichedMarkdownText
+@@ -290,6 +290,83 @@ class EnrichedMarkdownText
      override fun onDraw(canvas: Canvas) {
        super.onDraw(canvas)
        spoilerOverlayDrawer?.draw(canvas)
@@ -102,7 +102,8 @@ index aa9614e..058fb3b 100644
 +        "malet: w " + laidOut.width + ", linjer " + laidOut.lineCount + ", len " + text.length +
 +          ", " + laidOut.javaClass.simpleName + ", ts " + paint.textSize + ", pad " + compoundPaddingLeft +
 +          "/" + compoundPaddingRight + ", bs " + breakStrategy + ", hy " + hyphenationFrequency +
-+          ", flags " + paint.flags + ", loc " + paint.textLocale,
++          ", flags " + paint.flags + ", loc " + paint.textLocale +
++          (if (Build.VERSION.SDK_INT >= 35) ", ubw " + getUseBoundsForWidth() else ""),
 +      )
 +      parts.add(MeasurementStore.readYogaInfo(id) ?: "yoga ?")
 +      val infos = MeasurementStore.readMeasureInfos(id)
@@ -601,10 +602,10 @@ index bcf8738..7eca1ce 100644
  
    try {
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/TextViewSetup.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/TextViewSetup.kt
-index 1feab30..2b9ef67 100644
+index 1feab30..37550cd 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/TextViewSetup.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/TextViewSetup.kt
-@@ -6,10 +6,19 @@ import android.view.textclassifier.TextClassifier
+@@ -6,10 +6,24 @@ import android.view.textclassifier.TextClassifier
  import androidx.appcompat.widget.AppCompatTextView
  import androidx.core.view.ViewCompat
  import com.swmansion.enriched.markdown.accessibility.AccessibleMarkdownTextView
@@ -620,6 +621,11 @@ index 1feab30..2b9ef67 100644
 +  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
 +    breakStrategy = android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY
 +    hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
++  }
++  // 8T FIX: from targetSdk 35 a TextView breaks lines by glyph bounds, so italic text wraps
++  // earlier than the StaticLayout measurement (which uses advances). Use advances here too.
++  if (Build.VERSION.SDK_INT >= 35) {
++    setUseBoundsForWidth(false)
 +  }
    movementMethod = LinkLongPressMovementMethod.createInstance()
    setTextIsSelectable(true)
