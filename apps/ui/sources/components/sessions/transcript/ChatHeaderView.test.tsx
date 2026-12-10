@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
     createExpoVectorIconsMock,
+    pressTestInstance,
     renderScreen,
     standardCleanup,
 } from '@/dev/testkit';
@@ -129,6 +130,16 @@ describe('ChatHeaderView', () => {
         const flat = Array.isArray(style) ? style.flat() : [style];
         const base = flat.find((s: any) => s && typeof s === 'object' && s.zIndex === 100);
         expect(base?.elevation).toBe(10);
+    });
+
+    it('calls onTitlePress when the title is pressed', async () => {
+        const { ChatHeaderView } = await import('./ChatHeaderView');
+        const onTitlePress = vi.fn();
+
+        const screen = await renderScreen(<ChatHeaderView title="Title" onTitlePress={onTitlePress} />);
+        screen.pressByTestId('session-header-title');
+
+        expect(onTitlePress).toHaveBeenCalledTimes(1);
     });
 
     it('renders an optional rightElement', async () => {

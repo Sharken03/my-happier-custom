@@ -209,7 +209,10 @@ export function canonicalizeToolNameV2(opts: {
                     ? (record as any).content.trim().length > 0
                     : typeof (record as any).text === 'string'
                         ? (record as any).text.trim().length > 0
-                        : false;
+                        // agy write_to_file sends the file text as Content.
+                        : typeof (record as any).Content === 'string'
+                            ? (record as any).Content.trim().length > 0
+                            : false;
         const changes = asRecord((record as any).changes);
         if (changes && Object.keys(changes).length > 0) return 'Patch';
         if (hasEdits) return 'MultiEdit';
@@ -298,6 +301,9 @@ export function canonicalizeToolNameV2(opts: {
     // Tasks / notebooks.
     // Claude emits TaskCreate/TaskList/TaskUpdate; keep them unified for rendering.
     if (lower === 'task' || lower.startsWith('task')) return 'SubAgent';
+    // Pi's `subagent` tool also does management actions (`status`, `list`, `interrupt`, ...) that
+    // start no run. Only a call without `action` starts a subagent run.
+    if (lower === 'subagent' && typeof record.action === 'string' && record.action.trim().length > 0) return name;
     if (name === 'Agent' || lower === 'subagent') return 'SubAgent';
     if (lower === 'todowrite') return 'TodoWrite';
     if (lower === 'todoread') return 'TodoRead';

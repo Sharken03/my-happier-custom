@@ -7,6 +7,8 @@ import type {
   AcpConfigOptionOverridesV1,
   AcceptedPendingSettlementRequestV1,
   AcceptedPendingSettlementResponseV1,
+  AcceptedPendingSettlementRequestV2,
+  AcceptedPendingSettlementResponseV2,
   AcpSessionModeOverrideV1,
   ConnectedServiceBindingsV1,
   ConnectedServiceId,
@@ -178,8 +180,8 @@ export interface ServerToClientEvents {
  */
 export interface ClientToServerEvents {
   'pending-delivery-accepted-v1': (
-    data: AcceptedPendingSettlementRequestV1,
-    cb?: (answer: AcceptedPendingSettlementResponseV1) => void,
+    data: AcceptedPendingSettlementRequestV1 | AcceptedPendingSettlementRequestV2,
+    cb?: (answer: AcceptedPendingSettlementResponseV1 | AcceptedPendingSettlementResponseV2) => void,
   ) => void
   'transcript-observation-capability-v1': (
     data: { v: 1; sessionId: string },
@@ -335,6 +337,8 @@ export const MachineMetadataSchema = lazySchema(() => z.object({
   happyLibDir: z.string(),
   daemonTerminalSessionAttachSupported: z.boolean().optional(),
   daemonSessionGoalControlsSupported: z.boolean().optional(),
+  /** Where new chats on this machine get their own folder (HAPPIER_CHATS_DIR); absent when unset. */
+  chatsDir: z.string().optional(),
   /** K5 — this machine's first-party CLI update facts (plan R13); absent from older daemons. */
   cliUpdate: CliUpdateFactsSchema.optional(),
 }))
@@ -372,6 +376,7 @@ export const DaemonStateSchema = lazySchema(() => z.object({
   startedAt: z.number().optional(),
   startedWithCliVersion: z.string().optional(),
   daemonPendingSessionActivationSupported: z.boolean().optional(),
+  keptDueAtMs: z.number().nullable().optional(),
   providerSettingsV1: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
   providerSettingsSourceV1: z.object({ pid: z.number().int().positive(), cliVersion: z.string(), startedAt: z.number() }).optional(),
   shutdownRequestedAt: z.number().optional(),
@@ -584,6 +589,7 @@ export type Metadata = {
   opencodeBackendMode?: 'server' | 'acp',
   opencodeServerBaseUrl?: string,
   opencodeServerBaseUrlExplicit?: true,
+  directTranscriptPendingV1?: true,
   directSessionV1?: DirectSessionMetadataV1,
   directSessionAttentionV1?: {
     v: 1,
@@ -670,6 +676,8 @@ export type Metadata = {
       description?: string,
       contextWindowTokens?: number,
       extendedContextModelId?: string,
+      costInputPerMTok?: number,
+      costOutputPerMTok?: number,
       modelOptions?: Array<{
         id: string,
         name: string,
@@ -696,6 +704,8 @@ export type Metadata = {
       description?: string,
       contextWindowTokens?: number,
       extendedContextModelId?: string,
+      costInputPerMTok?: number,
+      costOutputPerMTok?: number,
       modelOptions?: Array<{
         id: string,
         name: string,

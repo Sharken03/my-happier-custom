@@ -5,6 +5,7 @@ import { readStoredSessionMessage } from '@/sync/runtime/readStoredSessionConten
 import { markStreamingMessagesAppliedForSessionUiTelemetry } from '@/sync/runtime/performance/sessionUiTelemetry';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { normalizeRawMessage, type NormalizedMessage } from '@/sync/typesRaw';
+import { traceTranscriptMerge } from '@/sync/domains/session/realtime/transcriptMergeTrace';
 import { isLegacyMemoryArtifactTranscriptRow } from './legacyMemoryArtifactTranscriptRows';
 import {
     applyTranscriptStreamSegmentDelta,
@@ -77,8 +78,16 @@ async function applyTranscriptStreamSegmentEphemeralUpdate(
     const { update, getSessionEncryption, getSession, applyMessages } = params;
     const sessionId = update.sessionId;
     const isDelta = update.type === 'transcript-stream-segment-delta';
+    const traceDrop = (reason: string) => traceTranscriptMerge('live-drop', () => ({
+        reason,
+        sessionId,
+        localId: update.message.localId,
+        type: update.type,
+        tick: typeof update.message.tick === 'number' ? update.message.tick : null,
+    }));
     const session = getSession(sessionId);
     if (!session) {
+        traceDrop('no-session');
         return;
     }
 
@@ -88,12 +97,14 @@ async function applyTranscriptStreamSegmentEphemeralUpdate(
         if (telemetryFields) {
             syncPerformanceTelemetry.count('sync.sessions.socket.transcriptStreamSegmentDelta.droppedUnchained', telemetryFields);
         }
+        traceDrop('delta-assembly-not-ready');
         return;
     }
 
     const expectsEncryptedMessages = session.encryptionMode !== 'plain';
     const encryption = expectsEncryptedMessages ? getSessionEncryption(sessionId) : null;
     if (!encryption && expectsEncryptedMessages) {
+        traceDrop('no-encryption');
         return;
     }
 
@@ -119,9 +130,11 @@ async function applyTranscriptStreamSegmentEphemeralUpdate(
         )
         : await readMessage();
     if (!decrypted) {
+        traceDrop('decrypt-failed');
         return;
     }
     if (!getSession(sessionId)) {
+        traceDrop('session-gone-after-decrypt');
         return;
     }
     if (isLegacyMemoryArtifactTranscriptRow(decrypted)) {
@@ -135,6 +148,7 @@ async function applyTranscriptStreamSegmentEphemeralUpdate(
             // A delta that does not carry chainable text cannot be reconstructed; wait for the
             // next full snapshot instead of guessing.
             evictTranscriptStreamSegmentAssembly(sessionId, update.message.localId);
+            traceDrop('delta-without-text');
             return;
         }
         const assembledText = applyTranscriptStreamSegmentDelta({
@@ -148,6 +162,7 @@ async function applyTranscriptStreamSegmentEphemeralUpdate(
             if (telemetryFields) {
                 syncPerformanceTelemetry.count('sync.sessions.socket.transcriptStreamSegmentDelta.droppedUnchained', telemetryFields);
             }
+            traceDrop('delta-unchained');
             return;
         }
         const patched = decrypted.content
@@ -155,6 +170,7 @@ async function applyTranscriptStreamSegmentEphemeralUpdate(
             : null;
         if (!patched) {
             evictTranscriptStreamSegmentAssembly(sessionId, update.message.localId);
+            traceDrop('delta-patch-failed');
             return;
         }
         contentForNormalize = patched;
@@ -183,6 +199,7 @@ async function applyTranscriptStreamSegmentEphemeralUpdate(
         )
         : normalizeMessage();
     if (!normalized) {
+        traceDrop('normalize-failed');
         return;
     }
 
@@ -207,6 +224,15 @@ export async function handleTranscriptStreamSegmentEphemeralUpdate(
     const hasVisibilitySignal = typeof params.isSessionActivelyViewed === 'function';
     const sessionActivelyViewed = params.isSessionActivelyViewed?.(update.sessionId) === true;
     const shouldSkipHidden = params.skipWhenHidden === true && hasVisibilitySignal && !sessionActivelyViewed;
+    // A hidden session skips every live delta; trace only its terminal snapshot to keep the log usable.
+    if (shouldSkipHidden && update.type !== 'transcript-stream-segment-delta') {
+        traceTranscriptMerge('live-drop', () => ({
+            reason: 'session-hidden',
+            sessionId: update.sessionId,
+            localId: update.message.localId,
+            type: update.type,
+        }));
+    }
     if (!syncPerformanceTelemetry.isEnabled()) {
         if (shouldSkipHidden) {
             return;

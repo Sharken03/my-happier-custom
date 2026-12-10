@@ -292,6 +292,13 @@ export const UI_FEATURE_REGISTRY = {
     bugReports: {
         settingsToggle: undefined,
     },
+    // Server-decided display gates for Plans & Supporter surfaces (no user toggle).
+    plans: {
+        settingsToggle: undefined,
+    },
+    supporter: {
+        settingsToggle: undefined,
+    },
     'attachments.uploads': {
         settingsToggle: {
             showInSettings: true,
@@ -366,7 +373,14 @@ export const UI_FEATURE_REGISTRY = {
         },
     },
     'mcp.servers': {
-        settingsToggle: undefined,
+        settingsToggle: {
+            showInSettings: true,
+            isExperimental: false,
+            defaultEnabled: true,
+            titleKey: 'settingsFeatures.expMcpServers',
+            subtitleKey: 'settingsFeatures.expMcpServersSubtitle',
+            icon: { ioniconName: 'server-outline', color: '#5856D6' },
+        },
     },
     'files.editor': {
         settingsToggle: {

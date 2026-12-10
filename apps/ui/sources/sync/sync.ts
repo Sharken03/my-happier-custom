@@ -12,6 +12,7 @@ import {
     isRecoveredHistoryTranscriptObservationProvenance,
     projectSessionMetadataForWire,
     readPendingLocalId,
+    readServerEnabledBit,
     type DirectTranscriptRawMessageV1,
     type DirectTranscriptTruncationReason,
     resolveDirectTranscriptContinuation,
@@ -84,6 +85,7 @@ import {
     type DeferredTranscriptMarker,
     type DeferredTranscriptState,
 } from '@/sync/domains/session/realtime/deferredTranscriptState';
+import { traceTranscriptMerge } from '@/sync/domains/session/realtime/transcriptMergeTrace';
 import {
     clearDeferredSessionStateHydration,
     createDeferredSessionStateHydrationState,
@@ -100,6 +102,8 @@ import {
 } from '@/sync/domains/session/organization';
 import { fetchAndApplySessionOrganizationSnapshot } from '@/sync/ops/sessionOrganization';
 import { createSessionListOrganizationSnapshotRequest } from '@/sync/engine/sessions/sessionListOrganizationSnapshotRequest';
+import { socketApplyFrame } from '@/sync/engine/sessions/socketApplyFrame';
+import { settleReceivedSessionMessages } from '@/sync/engine/sessions/sessionMessageMaterializationBarrier';
 import { ActivityUpdateAccumulator, type ActivityUpdateAccumulatorFlushOptions } from './reducer/activityUpdateAccumulator';
 import { MachineActivityAccumulator, type MachineActivityUpdate } from './reducer/machineActivityAccumulator';
 import { randomUUID } from '@/platform/randomUUID';
@@ -145,6 +149,7 @@ import {
     type ServerAccountScope,
 } from './domains/scope/serverAccountScope';
 import { getPendingQueueWakeResumeOptions } from './domains/pending/pendingQueueWake';
+import { hasUncommittedLocalOutboundProjection } from './store/domains/pending';
 import {
     areAccountSettingsScopesEqual,
     createAccountSettingsScope,
@@ -153,6 +158,8 @@ import {
 
 type LoadOlderMessagesOptions = Readonly<{
     limit?: number;
+    /** Resolves when the transcript can take the fetched page; see `runSessionMessagesPagePipeline`. */
+    waitForApply?: () => Promise<void>;
 }>;
 
 class PendingOutboxSessionNotHydratedError extends Error {}
@@ -219,14 +226,11 @@ import {
     isTerminalTaskLifecycleEventType,
     type TaskLifecycleEvent,
 } from '@/sync/engine/sessions/taskLifecycle';
-import { initializeTracking, tracking, trackLogout } from '@/track';
-import { applyCrashReportsOptOut } from '@/utils/system/sentry';
+import { initializeTracking, trackLogout } from '@/track';
 import { parseToken } from '@/utils/auth/parseToken';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isTauriDesktop } from '@/utils/platform/tauri';
 import { RevenueCat } from './domains/purchases';
-import { purchasesDefaults } from './domains/purchases/purchases';
-import { trackPaywallPresented, trackPaywallPurchased, trackPaywallCancelled, trackPaywallRestored, trackPaywallError } from '@/track';
 import { getActiveServerSnapshot } from './domains/server/serverRuntime';
 import {
     areServerProfileIdentifiersEquivalent,
@@ -308,6 +312,7 @@ import { getPermissionModeOverrideForSpawn } from './domains/permissions/permiss
 import { scheduleDebouncedPendingSettingsFlush } from './engine/pending/pendingSettings';
 import {
     applySettingsLocalDelta,
+    applyStartupConsentSettings,
     syncSettings as syncSettingsEngine,
     type SyncSettingsParams,
 } from './engine/settings/syncSettings';
@@ -317,7 +322,9 @@ import {
     type PreparedAccountSettingsForDaemonSpawn,
 } from './engine/settings/prepareAccountSettingsForDaemonSpawn';
 import { registerAccountSettingsDaemonSpawnPreparation } from './ops/accountSettingsDaemonSpawnPreparation';
-import { getOfferings as getOfferingsEngine, presentPaywall as presentPaywallEngine, purchaseProduct as purchaseProductEngine, syncPurchases as syncPurchasesEngine } from './engine/purchases/syncPurchases';
+import { setSessionOpenPrewarmHandler, type SessionOpenPrewarmOptions } from '@/sync/runtime/sessionOpenPrewarm';
+import { warmSessionOpenDerivedState } from '@/sync/runtime/sessionOpenDerivedStateWarmup';
+import { ensurePurchasesConfiguredAtLaunch, hasNativeStoreOffers, supportsNativeStorePurchases } from './engine/purchases/syncPurchases';
 import { fetchChanges, fetchCurrentChangesCursor } from './api/session/apiChanges';
 import {
     resolveWebSyncClientIdentity,
@@ -348,6 +355,7 @@ import {
 import { decideMessageCatchUpPolicy } from '@/sync/runtime/orchestration/messageCatchUpPolicy';
 import { installSessionRealtimeTranscriptSuppressionGlobal } from '@/sync/runtime/sessionRealtimeTranscriptSuppression';
 import { resolveSessionLiveConsumption } from '@/sync/runtime/sessionLiveConsumption';
+import { publishSessionSupporterAskSignal } from '@/sync/domains/session/realtime/sessionSupporterAskSignal';
 import {
     readMountedSessionTranscriptConsumerSessionIdsForRetention,
     subscribeSessionTranscriptConsumerReleases,
@@ -361,6 +369,8 @@ import {
     MINIMUM_CLI_SESSION_USER_MESSAGE_RPC_VERSION,
 } from '@/utils/system/versionUtils';
 import { applyMessageCatchUpDecision } from '@/sync/runtime/orchestration/applyMessageCatchUpDecision';
+import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
+import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
 import { readDirectSessionLink, type DirectSessionLink } from '@/sync/domains/session/directSessions/readDirectSessionLink';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { normalizeDirectTranscriptMessages } from '@/sync/runtime/directSessions/normalizeDirectTranscriptMessages';
@@ -457,11 +467,13 @@ import {
 } from './engine/sessions/syncSessions';
 import { fetchAndApplyTargetWindowMessages, clearTargetWindowRequestEpochs } from './engine/sessions/fetchAndApplyTargetWindowMessages';
 import { fetchAndApplyTranscriptRepair } from './engine/sessions/fetchAndApplyTranscriptRepair';
+import { collectOfflineRevisionRepairTargets } from './engine/sessions/collectOfflineRevisionRepairTargets';
 import {
     buildSessionListFetchHydrationTelemetryFields,
     type SessionListFetchHydrationTelemetrySource,
 } from './engine/sessions/sessionListHydrationTelemetry';
 import { normalizeSessionListHydrationSessionIds } from './engine/sessions/sessionListHydrationPriority';
+import { isSessionListViewportRowDemanded, registerSessionListViewportDemand } from './domains/session/listing/sessionListViewportDemand';
 import {
     fetchUserMessageHistoryPage,
     USER_MESSAGE_HISTORY_REMOTE_PAGE_SIZE,
@@ -475,6 +487,7 @@ import {
     resolveNextForkedTranscriptLoadOlderRequest,
 } from './domains/sessionFork/forkedTranscriptPaging';
 import {
+    recordRuntimePendingAdmission,
     blockPendingDeliveryV2,
     deleteDiscardedPendingMessageV2,
     deletePendingMessageV2,
@@ -511,9 +524,12 @@ import {
     handleSocketUpdate,
     parseUpdateContainer,
     resetSocketSessionProjectionStateForServerScope,
+    retireSessionSocketState,
 } from './engine/socket/socket';
 import { actionOperationStore } from './domains/actionOperations/actionOperationStore';
 import { openActionOperationRevisionEphemeral } from './domains/actionOperations/actionOperationEphemeral';
+import { getAccountPlanEntry, invalidateAccountPlan, refreshAccountPlan, retireAccountPlan } from './domains/plans/accountPlanResource';
+import { retireLeavingSessions } from './domains/session/retention/leavingSessionsResource';
 
 const SESSION_LIST_BACKGROUND_HYDRATION_SCROLL_SETTLE_MS = 180;
 const WEB_INITIAL_SESSION_MESSAGES_PAGE_SIZE = 12;
@@ -886,6 +902,7 @@ type FetchSessionsOptions = Readonly<{
     hydrationTelemetrySource?: SessionListFetchHydrationTelemetrySource;
     sessionListScope?: 'account' | 'required';
     mode?: 'replace' | 'append';
+    signal?: AbortSignal;
 }>;
 
 type FetchArchivedSessionsOptions = Readonly<{
@@ -894,6 +911,7 @@ type FetchArchivedSessionsOptions = Readonly<{
 
 function canShareFetchSessionsInFlight(options?: FetchSessionsOptions): boolean {
     return options?.awaitSessionListHydration !== true
+        && !options?.signal
         && (options?.requiredHydrationSessionIds?.length ?? 0) === 0
         && (options?.prioritizeSessionIds?.length ?? 0) === 0
         && options?.sessionListScope !== 'required'
@@ -995,8 +1013,10 @@ class Sync {
       private isForeground = this.usesPersistentDesktopSync || AppState.currentState === 'active';
       public encryptionCache = new EncryptionCache();
     private sessionsSync: InvalidateSync;
-    private fetchSessionsInFlight: { generation: number; promise: Promise<void> } | null = null;
+    private fetchSessionsInFlight: { generation: number; promise: Promise<ReadonlySet<string> | undefined> } | null = null;
+    private lastQueuedSessionListIds: ReadonlySet<string> | undefined;
     private fetchMoreSessionsInFlight: Promise<void> | null = null;
+    private sessionListViewportHydrationInFlight = new Set<string>();
     private sessionListNextCursor: string | null = null;
     private sessionListHasMore = false;
     private sessionListScrollActive = false;
@@ -1068,7 +1088,6 @@ class Sync {
     private readStateV1RepairInFlight = new Set<string>();
     private settingsSync: InvalidateSync;
     private profileSync: InvalidateSync;
-    private purchasesSync: InvalidateSync;
     private machinesSync: InvalidateSync;
     private pushTokenSync: InvalidateSync;
     private nativeUpdateSync: InvalidateSync;
@@ -1109,7 +1128,6 @@ class Sync {
               private socketOfflineCatchUpConsumedSessionIds = new Set<string>();
               private socketStatus: 'disconnected' | 'connecting' | 'connected' | 'error' = 'disconnected';
               private postSubscriptionChangesCatchUpPending = false;
-	      revenueCatInitialized = false;
 	    private settingsSecretsKey: Uint8Array | null = null;
 	    private settingsSecretsReadKeys: readonly Uint8Array[] = [];
 	    private messageTransport: SyncMessageTransport = createDefaultMessageTransport();
@@ -1206,6 +1224,7 @@ class Sync {
         installSyncReliabilityTelemetryGlobal(syncReliabilityTelemetry);
         installSessionRealtimeTranscriptSuppressionGlobal();
         registerAccountSettingsDaemonSpawnPreparation(this.prepareAccountSettingsForDaemonSpawn);
+        setSessionOpenPrewarmHandler(this.prewarmSessionOpen);
         this.syncJsThreadLagTelemetryRuntime();
         // Bounded transcript retention: sweep is triggered by transcript-surface
         // unmounts (registry releases) and by sessions becoming visible — never polled.
@@ -1332,7 +1351,7 @@ class Sync {
                 // fresh snapshot rather than adopting the direct read's older basis.
                 const inFlight = this.fetchSessionsInFlight;
                 if (inFlight?.generation === this.serverScopeGeneration) await inFlight.promise;
-                await this.fetchSessions();
+                this.lastQueuedSessionListIds = await this.fetchSessions();
             }), { onError, onSuccess, onRetry, pause, backoff });
             this.settingsSync = new InvalidateSync(limitSnapshotSyncAttempt(this.syncSettings), {
                 onError: onSettingsError,
@@ -1343,7 +1362,6 @@ class Sync {
                 backoff,
             });
             this.profileSync = new InvalidateSync(limitSnapshotSyncAttempt(this.fetchProfile), { onError, onSuccess, onRetry, pause, backoff });
-            this.purchasesSync = new InvalidateSync(limitSnapshotSyncAttempt(this.syncPurchases), { onError, onSuccess, onRetry, pause, backoff });
             this.machinesSync = new InvalidateSync(limitSnapshotSyncAttempt(this.fetchMachines), { onError, onSuccess, onRetry, pause, backoff });
             this.nativeUpdateSync = new InvalidateSync(limitSnapshotSyncAttempt(this.fetchNativeUpdate), { pause, backoff });
             this.artifactsSync = new InvalidateSync(limitSnapshotSyncAttempt(this.fetchArtifactsList), { pause, backoff });
@@ -1366,6 +1384,26 @@ class Sync {
             );
             this.machineActivityAccumulator = new MachineActivityAccumulator(this.flushMachineActivityUpdates.bind(this), 300);
 
+          const pauseForNativeBackground = (nextAppState: string) => {
+              this.isForeground = false;
+              this.markNativeCryptoWorkerBackgroundQuiescent();
+              setServerReachabilityNetworkAllowed(false);
+              log.log(`📱 App state changed to: ${nextAppState}`);
+              this.pauseController.pause();
+              try {
+                  this.disconnectSocketIntentionally();
+              } catch {
+                  // ignore
+              }
+              fireAndForget(stopServerReachabilitySupervisors(), { tag: 'Sync.stopServerReachabilitySupervisors' });
+              if (nextAppState === 'inactive') {
+                  this.scheduleNativeInactiveCheckpoint();
+              } else {
+                  this.clearNativeInactiveCheckpointTimer();
+                  this.flushBackgroundSyncCheckpointsNow();
+              }
+          };
+
           // Listen for app state changes to pause sync + run a single centralized resume pipeline.
           AppState.addEventListener('change', (nextAppState) => {
               if (this.usesPersistentDesktopSync && nextAppState !== 'active') {
@@ -1376,6 +1414,7 @@ class Sync {
                   return;
               }
               if (nextAppState === 'active') {
+                  this.deferredWebVisibilityTeardown = null;
                   this.clearNativeInactiveCheckpointTimer();
                   this.isForeground = true;
                   this.resumeNativeCryptoWorkerDispatchAfterForeground('Sync.nativeCryptoWorkerQueue.active.appState');
@@ -1385,23 +1424,13 @@ class Sync {
                   fireAndForget(invalidateAllServerReachabilitySupervisors(), { tag: 'Sync.invalidateAllServerReachabilitySupervisors' });
                   this.resumeAfterForegroundTransition('Sync.resumeSync.app-foreground');
               } else {
-                  this.isForeground = false;
-                  this.markNativeCryptoWorkerBackgroundQuiescent();
-                  setServerReachabilityNetworkAllowed(false);
-                  log.log(`📱 App state changed to: ${nextAppState}`);
-                  this.pauseController.pause();
-                  try {
-                      this.disconnectSocketIntentionally();
-                  } catch {
-                      // ignore
+                  // A running user request (for example an attachment upload) keeps the socket
+                  // open; the pause runs when the last lease ends, unless the app is active again.
+                  if (this.userRequestLeases.size > 0) {
+                      this.deferredWebVisibilityTeardown = () => pauseForNativeBackground(nextAppState);
+                      return;
                   }
-                  fireAndForget(stopServerReachabilitySupervisors(), { tag: 'Sync.stopServerReachabilitySupervisors' });
-                  if (nextAppState === 'inactive') {
-                      this.scheduleNativeInactiveCheckpoint();
-                  } else {
-                      this.clearNativeInactiveCheckpointTimer();
-                      this.flushBackgroundSyncCheckpointsNow();
-                  }
+                  pauseForNativeBackground(nextAppState);
               }
           });
 
@@ -2017,7 +2046,6 @@ class Sync {
         await Promise.all([
             this.settingsSync.awaitQueue({ timeoutMs: initialAwaitTimeoutMs }),
             this.profileSync.awaitQueue({ timeoutMs: initialAwaitTimeoutMs }),
-            this.purchasesSync.awaitQueue({ timeoutMs: initialAwaitTimeoutMs }),
         ]);
     }
 
@@ -2025,7 +2053,6 @@ class Sync {
         const accountId = this.parseAccountIdForSettingsScope(credentials, 'restore');
         if (!accountId) throw new Error('Invalid auth token');
         // NOTE: No awaiting anything here, we're restoring from a disk (ie app restarted)
-        // Purchases sync is invalidated in #init() and will complete asynchronously
         this.configureEncryptionRuntime(encryption, accountId);
         this.credentials = credentials;
         this.encryption = encryption;
@@ -2067,6 +2094,9 @@ class Sync {
         this.retainedAccountIdByHomeId.set(homeId, accountId);
         if (retainedAccountId === accountId) return;
 
+        retireAccountPlan(homeId);
+        retireLeavingSessions(homeId);
+        invalidateAccountPlan();
         const state = storage.getState();
         state.clearSessionOrganizationForServer(homeId);
         for (const knownHomeId of Object.keys(state.sessionOrganizationSnapshotVersionByServerId)) {
@@ -2088,6 +2118,8 @@ class Sync {
     /** Logout removes every Home's credentials, so nothing retained for any Home has an owner left. */
     public retireAccountDataForEveryHome(): void {
         this.retainedAccountIdByHomeId.clear();
+        retireAccountPlan();
+        retireLeavingSessions();
         storage.getState().clearSessionOrganizationForAllServers();
         storage.setState((current) => ({
             ...current,
@@ -2141,6 +2173,7 @@ class Sync {
         this.deferredWebVisibilityTeardown = null;
         this.stopJsThreadLagTelemetryRuntime();
         this.serverScopeGeneration += 1;
+        this.sessionListViewportHydrationInFlight = new Set();
         this.activePendingQueueOwnerContextBySession.clear();
         this.scopedPendingQueueOwnerContextBySession.clear();
         this.flushPendingSettingsForCurrentScopeNow();
@@ -2193,6 +2226,7 @@ class Sync {
         this.deferredForwardLoadingSessions.clear();
         this.explicitSessionTailProbeIds.clear();
         this.activeServerSessionIds.clear();
+        this.lastQueuedSessionListIds = undefined;
         this.hasFetchedSessionsSnapshotForActiveServer = false;
         this.fetchMoreSessionsInFlight = null;
         this.sessionListNextCursor = null;
@@ -2268,9 +2302,7 @@ class Sync {
             syncError: null,
             accountSettingsSyncStatus: createAccountSettingsIdleStatus(),
             lastSyncAt: null,
-            purchases: { ...purchasesDefaults },
         }));
-        this.revenueCatInitialized = false;
     };
 
     public async switchServer(credentials: AuthCredentials): Promise<void> {
@@ -2317,23 +2349,48 @@ class Sync {
             this.updatesSubscribed = true;
         }
 
-        // Sync initial PostHog opt-out state with stored settings
-        if (tracking) {
-            const currentSettings = storage.getState().settings;
-            if (currentSettings.analyticsOptOut) {
-                tracking.optOut();
-            } else {
-                tracking.optIn();
-            }
-        }
-        applyCrashReportsOptOut(storage.getState().settings.crashReportsOptOut);
+        applyStartupConsentSettings();
 
         // Initial bootstrap sync is orchestrated to avoid request storms.
         fireAndForget(this.bootstrapSync(), { tag: 'Sync.bootstrapSync' });
+        if (supportsNativeStorePurchases()) {
+            fireAndForget(this.configureStoreObserver(), { tag: 'Sync.configureStoreObserver' });
+        }
     }
 
 
+        /**
+         * Starts the session and transcript fetch when the user taps a session, before its route
+         * renders. A loaded transcript is left to `onSessionVisible`, which refreshes it.
+         * A background prewarm (no tap waiting) also fills the caches the session screen reads
+         * on open (warmSessionOpenDerivedState).
+         */
+        prewarmSessionOpen = (sessionId: string, serverId: string | null, options?: SessionOpenPrewarmOptions): void => {
+            const warmDerivedState = () => {
+                if (options?.background === true) {
+                    warmSessionOpenDerivedState(storage.getState().sessions[sessionId]?.metadata);
+                }
+            };
+            if (storage.getState().sessionMessages[sessionId]?.isLoaded === true) {
+                warmDerivedState();
+                return;
+            }
+            fireAndForget((async () => {
+                const result = await this.ensureSessionVisibleForMessageRoute(sessionId, serverId ? { serverId } : undefined);
+                if (result.kind !== 'available') return;
+                if (storage.getState().sessionMessages[sessionId]?.isLoaded !== true) {
+                    if (!this.sessionViewport.get(sessionId)) this.markSessionLiveTailIntent(sessionId);
+                    this.getOrCreateMessagesSync(sessionId).invalidateCoalesced();
+                }
+                warmDerivedState();
+            })(), {
+                tag: 'Sync.prewarmSessionOpen',
+            });
+        }
+
         onSessionVisible = (sessionId: string) => {
+            // Entering a Session presents its current state, not the state one frame behind.
+            socketApplyFrame.flushNow();
             this.ensureSessionViewportHydrated();
             // Opening a session grows the hydrated working set; bound it (coalesced sweep).
             this.sessionTranscriptRetention.scheduleSweep();
@@ -2407,6 +2464,25 @@ class Sync {
                 ...(serverId ? { serverId } : {}),
             });
             return storage.getState().sessions[normalized] ?? null;
+        }
+
+        retireLocalSession(sessionId: string, serverId?: string | null): void {
+            const targetServerId = serverId ?? getActiveServerSnapshot().serverId;
+            const isActiveServer = areServerProfileIdentifiersEquivalent(targetServerId, getActiveServerSnapshot().serverId);
+            const retireSession = isActiveServer ? retireSessionSocketState : handleDeleteSessionSocketUpdate;
+            retireSession({
+                sessionId,
+                deleteSession: (id) => storage.getState().deleteSession(id, targetServerId),
+                removeSessionEncryption: (id) => { if (isActiveServer) this.encryption?.removeSessionEncryption(id); },
+                removeProjectManagerSession: (id) => { if (isActiveServer) projectManager.removeSession(id); },
+                clearScmStatusForSession: (id) => { if (isActiveServer) scmStatusSync.clearForSession(id); },
+                log,
+            });
+            if (isActiveServer) {
+                this.sessionDataKeys.delete(sessionId);
+                this.sessionDataKeyEnvelopes.delete(sessionId);
+                this.activeServerSessionIds.delete(sessionId);
+            }
         }
 
         /**
@@ -2524,6 +2600,7 @@ class Sync {
                         const code = typeof result.errorCode === 'string' ? result.errorCode : '';
                         const missingCause = mapSessionByIdTerminalCodeToMissingCause(code);
                         if (missingCause) {
+                            if (missingCause === 'not_found') this.retireLocalSession(normalized, scopedServerId);
                             if (missingCause === 'unauthorized') {
                                 recordTerminalAuthSyncError(new Error('Authentication required'), { serverId: scopedServerId });
                             }
@@ -2646,6 +2723,9 @@ class Sync {
             onLocalPendingProjectionCreated?: (event: Readonly<{ localId: string }>) => void;
         }>
     ) {
+        // The send reads the Session from the store: publish socket updates still waiting for
+        // their frame first, so it never builds on a frame-old snapshot.
+        socketApplyFrame.flushNow();
         let session = storage.getState().sessions[sessionId] ?? null;
         if (!session) {
             let hydration: EnsureSessionVisibleForRouteResult;
@@ -2677,8 +2757,8 @@ class Sync {
         });
 
         try {
-            const permissionPublicationScope = getActiveServerAccountScope();
-            const isPermissionPublicationScopeCurrent = this.createServerScopeGuard();
+            const sendScope = getActiveServerAccountScope();
+            const isSendScopeCurrent = this.createServerScopeGuard();
 
             // Read permission mode from session state
             const permissionMode = session.permissionMode || 'default';
@@ -2720,8 +2800,8 @@ class Sync {
             const publishNextPromptPermissionModeIfNeeded = () => this.publishNextPromptPermissionModeAfterAdmission({
                 sessionId,
                 admittedPermissionMode: content.meta?.permissionMode,
-                expectedAccountScope: permissionPublicationScope,
-                isCurrent: isPermissionPublicationScopeCurrent,
+                expectedAccountScope: sendScope,
+                isCurrent: isSendScopeCurrent,
             });
 
             const messagePayload =
@@ -2771,24 +2851,34 @@ class Sync {
                         },
                         { timeoutMs: this.syncTuning.sessionRpcTimeoutMs },
                     );
-                    storage.getState().upsertPendingMessage(sessionId, {
-                        id: localId,
-                        localId,
-                        createdAt,
-                        updatedAt: nowServerMs(),
-                        source: 'local_outbound',
-                        deliveryStatus: 'accepted',
-                        text,
-                        displayText,
-                        rawRecord: content,
-                    });
+                    const providerAcceptancePending = rpcAck.ok === true && rpcAck.providerAcceptancePending === true;
+                    if (providerAcceptancePending) {
+                        if (sendScope && isSendScopeCurrent()
+                            && areServerAccountScopesEqual(sendScope, getActiveServerAccountScope())
+                            && recordRuntimePendingAdmission(sessionId, localId, sendScope)) {
+                            // The server may have already published retirement while RPC was in flight.
+                            fireAndForget(this.fetchPendingMessages(sessionId, sendScope), {
+                                tag: 'Sync.sendMessage.admittedPendingRefresh',
+                            });
+                        }
+                    } else {
+                        storage.getState().upsertPendingMessage(sessionId, {
+                            id: localId,
+                            localId,
+                            createdAt,
+                            updatedAt: nowServerMs(),
+                            source: 'local_outbound',
+                            deliveryStatus: 'accepted',
+                            text,
+                            displayText,
+                            rawRecord: content,
+                        });
+                    }
                     await publishNextPromptPermissionModeIfNeeded();
                     return {
                         localId,
                         persistence: 'provider_direct' as const,
-                        ...(rpcAck.ok === true && rpcAck.providerAcceptancePending === true
-                            ? { providerAcceptancePending: true }
-                            : {}),
+                        ...(providerAcceptancePending ? { providerAcceptancePending: true } : {}),
                     };
                 } catch (error) {
                     if (isSocketIoAckTimeoutError(error)) {
@@ -3369,6 +3459,9 @@ class Sync {
         }
 
         const port = this.createSessionSubmitPort();
+        // A pressed option is a separate task: it waits for the running turn and does not steer it.
+        const queuesMessageOption = options?.callerSurface === 'message_option'
+            && state.settings.sessionMessageOptionsQueueV1 !== false;
 
         const result = await submitSessionUserMessage(port, {
             sessionId,
@@ -3376,8 +3469,8 @@ class Sync {
             text,
             displayText,
             metaOverrides,
-            configuredMode: state.settings.sessionMessageSendMode,
-            busySteerSendPolicy: state.settings.sessionBusySteerSendPolicy,
+            configuredMode: queuesMessageOption ? 'server_pending' : state.settings.sessionMessageSendMode,
+            busySteerSendPolicy: queuesMessageOption ? 'server_pending' : state.settings.sessionBusySteerSendPolicy,
             sessionInactiveResumePolicy: state.settings.sessionInactiveResumePolicy,
             permissionModeApplyTiming: state.settings.sessionPermissionModeApplyTiming,
             // Programmatic path: never prompt here; 'ask' still hardens the decision (queue).
@@ -3409,7 +3502,7 @@ class Sync {
     private async updateSessionMetadataWithRetry(
         sessionId: string,
         updater: (metadata: Metadata) => Metadata,
-        options?: Readonly<{ serverId?: string | null; shouldContinue?: () => boolean }>,
+        options?: Readonly<{ serverId?: string | null; shouldContinue?: () => boolean; skipUnchanged?: boolean }>,
     ): Promise<void> {
         const resolvedServerIdOverride =
             typeof options?.serverId === 'string' && options.serverId.trim().length > 0
@@ -3417,13 +3510,15 @@ class Sync {
                 : null;
 
         const fetchLatestSession = async () => {
-            if (!this.credentials) {
+            const credentials = this.credentials;
+            if (!credentials) {
                 throw new Error('Sync credentials not available');
             }
+            const serverId = resolvedServerIdOverride ?? resolvePreferredServerIdForSessionId(sessionId);
             const hydrationResult = await fetchSessionByIdWithServerScope({
                 sessionId,
-                serverId: resolvedServerIdOverride ?? resolvePreferredServerIdForSessionId(sessionId),
-                activeCredentials: this.credentials,
+                serverId,
+                activeCredentials: credentials,
                 activeEncryption: this.encryption,
                 sessionDataKeys: this.sessionDataKeys,
                 sessionDataKeyEnvelopes: this.sessionDataKeyEnvelopes,
@@ -3432,6 +3527,10 @@ class Sync {
                 getExistingSession: (targetSessionId) => storage.getState().sessions[targetSessionId] ?? null,
                 log,
             });
+            if (!hydrationResult.ok && hydrationResult.errorCode === 'not_found'
+                && this.credentials === credentials && options?.shouldContinue?.() !== false) {
+                this.retireLocalSession(sessionId, serverId);
+            }
             throwForFailedSessionHydration(hydrationResult);
         };
 
@@ -3504,6 +3603,7 @@ class Sync {
             },
             updater,
             maxAttempts: 8,
+            skipUnchanged: options?.skipUnchanged,
             shouldContinue: options?.shouldContinue,
         });
     }
@@ -3753,6 +3853,18 @@ class Sync {
             outboxScope,
             isOutboxScopeCurrent: ownerContext.isCurrent,
         });
+        this.requestTranscriptReconciliationForUncommittedLocalOutbound(sessionId, 'pending_snapshot');
+    }
+
+    private requestTranscriptReconciliationForUncommittedLocalOutbound(
+        sessionId: string,
+        source: 'pending_snapshot' | 'socket_pending_changed',
+    ): void {
+        if (!hasUncommittedLocalOutboundProjection(storage.getState(), sessionId)) return;
+        syncReliabilityTelemetry.record('sync.pending.localOutboundTranscriptReconciliationRequested', {
+            source,
+        });
+        this.getOrCreateMessagesSync(sessionId).invalidateCoalesced();
     }
 
     private rearmPendingOutboxForActiveScope = (): Promise<void> => {
@@ -4030,10 +4142,6 @@ class Sync {
         });
     }
 
-    refreshPurchases = () => {
-        this.purchasesSync.invalidate();
-    }
-
     /**
      * Registration only consumes an already-granted OS permission, so a newly granted permission
      * must re-run it immediately instead of waiting for the next bootstrap or resume.
@@ -4044,42 +4152,6 @@ class Sync {
 
     refreshProfile = async () => {
         await this.profileSync.invalidateAndAwait();
-    }
-
-    purchaseProduct = async (productId: string): Promise<{ success: boolean; error?: string }> => {
-        const generation = this.serverScopeGeneration;
-        const { shouldContinue } = createSyncGenerationGuard({
-            capturedGeneration: generation,
-            getCurrentGeneration: () => this.serverScopeGeneration,
-        });
-        return await purchaseProductEngine({
-            revenueCatInitialized: this.revenueCatInitialized,
-            productId,
-            shouldContinue,
-            applyPurchases: (customerInfo) => storage.getState().applyPurchases(customerInfo),
-        });
-    }
-
-    getOfferings = async (): Promise<{ success: boolean; offerings?: any; error?: string }> => {
-        return await getOfferingsEngine({ revenueCatInitialized: this.revenueCatInitialized });
-    }
-
-    presentPaywall = async (): Promise<{ success: boolean; purchased?: boolean; error?: string }> => {
-        const generation = this.serverScopeGeneration;
-        const { shouldContinue } = createSyncGenerationGuard({
-            capturedGeneration: generation,
-            getCurrentGeneration: () => this.serverScopeGeneration,
-        });
-        return await presentPaywallEngine({
-            revenueCatInitialized: this.revenueCatInitialized,
-            shouldContinue,
-            trackPaywallPresented,
-            trackPaywallPurchased,
-            trackPaywallCancelled,
-            trackPaywallRestored,
-            trackPaywallError,
-            syncPurchases: () => shouldContinue() ? this.syncPurchases() : Promise.resolve(),
-        });
     }
 
     async assumeUsers(userIds: string[]): Promise<void> {
@@ -4172,7 +4244,8 @@ class Sync {
     }
 
     private fetchSessionsOnce = async (options: FetchSessionsOptions | undefined, generation: number) => {
-        const shouldContinue = () => this.serverScopeGeneration === generation;
+        const signal = options?.signal;
+        const shouldContinue = () => this.serverScopeGeneration === generation && !signal?.aborted;
         const initialState = storage.getState();
         const activeServerSnapshot = getActiveServerSnapshot();
         const activeServerId = String(activeServerSnapshot.serverId ?? '').trim() || null;
@@ -4279,11 +4352,13 @@ class Sync {
                 }),
             );
         }
+        let publishedOrdinaryPage = false;
         const result = await fetchAndApplySessions({
             clientEncryptionRequirement: resolveUiClientEncryptionRequirement({
                 syncedSettings: storage.getState().settings,
                 localSettings: storage.getState().settings,
             }),
+            request: signal ? (path, init) => serverFetch(path, { ...init, signal }, { includeAuth: false }) : undefined,
             serverId: activeServerId,
             serverUrl: activeServerSnapshot.serverUrl,
             sessionListCursor: isAppend ? this.sessionListNextCursor : null,
@@ -4300,13 +4375,16 @@ class Sync {
             getCurrentSessionListRenderable: (sessionId) => storage.getState().sessionListRenderables[sessionId] ?? null,
             cachedSessionListEntries,
             shouldContinue,
-            applySessionListRenderables: (sessions) => {
+            applySessionListRenderables: (sessions, applyOptions) => {
                 if (!shouldContinue()) return;
                 if (isAppend || isRequiredScope) {
                     storage.getState().mergeSessionListRenderables(sessions);
                     return;
                 }
-                storage.getState().replaceSessionListRenderables(sessions);
+                storage.getState().replaceSessionListRenderables(sessions, {
+                    coversWholeList: applyOptions?.coversWholeList === true,
+                });
+                publishedOrdinaryPage = true;
             },
             applySessionListRenderablePatches: (patches) => {
                 if (!shouldContinue()) return;
@@ -4365,6 +4443,7 @@ class Sync {
                 sessionListScope: 'required',
                 requiredHydrationSessionIds: newlyRequiredHydrationSessionIds,
                 awaitSessionListHydration: true,
+                signal,
             }, generation);
             if (!shouldContinue()) return;
         }
@@ -4385,7 +4464,7 @@ class Sync {
                     activeEncryption,
                     sessionDataKeys: stagedSessionDataKeys,
                     sessionDataKeyEnvelopes: stagedSessionDataKeyEnvelopes,
-                    activeRequest: (path, init) => apiSocket.request(path, init),
+                    activeRequest: (path, init) => apiSocket.request(path, signal ? { ...init, signal } : init),
                     getExistingSession: (targetSessionId) => storage.getState().sessions[targetSessionId] ?? null,
                     applySessions: (sessions) => {
                         if (!shouldContinue()) return;
@@ -4402,21 +4481,7 @@ class Sync {
                 if (!shouldContinue()) return;
                 if (!exactResult.ok) {
                     if (exactResult.errorCode === 'not_found') {
-                        stagedSessionDataKeys.delete(sessionId);
-                        stagedSessionDataKeyEnvelopes.delete(sessionId);
-                        handleDeleteSessionSocketUpdate({
-                            sessionId,
-                            deleteSession: (targetSessionId) => storage.getState().deleteSession(targetSessionId),
-                            removeSessionEncryption: (targetSessionId) => activeEncryption.removeSessionEncryption(targetSessionId),
-                            removeProjectManagerSession: (targetSessionId) => projectManager.removeSession(targetSessionId),
-                            clearScmStatusForSession: (targetSessionId) => scmStatusSync.clearForSession(targetSessionId),
-                            log,
-                        });
-                        this.commitSessionDataKeyCacheEntry(
-                            sessionId,
-                            stagedSessionDataKeys,
-                            stagedSessionDataKeyEnvelopes,
-                        );
+                        this.retireLocalSession(sessionId, activeServerId);
                         return;
                     }
                     throw new Error(
@@ -4435,13 +4500,49 @@ class Sync {
         if (!isRequiredScope) {
             this.sessionListNextCursor = result.hasNext ? result.nextCursor : null;
             this.sessionListHasMore = result.hasNext;
+            if (publishedOrdinaryPage) return fetchedSessionIdSet;
+        }
+    }
+
+    public registerSessionListViewportRows = (rows: readonly { serverId: string | null; sessionId: string }[]): (() => void) => {
+        const release = registerSessionListViewportDemand(rows);
+        fireAndForget(this.hydrateColdSessionListViewportRows(rows), { tag: 'Sync.hydrateColdSessionListViewportRows' });
+        return release;
+    };
+
+    private async hydrateColdSessionListViewportRows(rows: readonly { serverId: string | null; sessionId: string }[]): Promise<void> {
+        const { serverId } = getActiveServerSnapshot();
+        const generation = this.serverScopeGeneration;
+        if (!this.credentials || !rows.some((row) => row.serverId === serverId)) return;
+        const snapshot = this.fetchSessionsInFlight;
+        if (snapshot?.generation === generation) await snapshot.promise;
+        if (generation !== this.serverScopeGeneration) return;
+
+        const pending = this.sessionListViewportHydrationInFlight;
+        const renderables = storage.getState().sessionListRenderables;
+        const ids: string[] = [];
+        for (const row of rows) {
+            const { sessionId } = row;
+            if (row.serverId !== serverId || pending.has(sessionId) || !isSessionListViewportRowDemanded(serverId, sessionId)) continue;
+            const renderable = renderables[sessionId];
+            if (!renderable || renderable.metadata != null || renderable.metadataUnavailable === true) continue;
+            pending.add(sessionId);
+            ids.push(sessionId);
+        }
+        if (ids.length === 0) return;
+        try {
+            // A viewport can be reported after the ordinary snapshot has scheduled its fixed budget.
+            // Ask the existing required-row path for just those now-visible cold rows.
+            await this.fetchSessions({ sessionListScope: 'required', requiredHydrationSessionIds: ids });
+        } finally {
+            for (const id of ids) pending.delete(id);
         }
     }
 
     public fetchMoreSessions = async (): Promise<void> => {
         if (!this.credentials || !this.sessionListHasMore || !this.sessionListNextCursor) return;
         if (this.fetchMoreSessionsInFlight) return this.fetchMoreSessionsInFlight;
-        const promise = this.fetchSessions({ mode: 'append' }).finally(() => {
+        const promise = this.fetchSessions({ mode: 'append' }).then(() => undefined).finally(() => {
             if (this.fetchMoreSessionsInFlight === promise) {
                 this.fetchMoreSessionsInFlight = null;
             }
@@ -4696,11 +4797,99 @@ class Sync {
             );
     }
 
-    private createSessionMessagesRequest = (sessionId: string): ((path: string) => Promise<Response>) => {
+    public async listLeavingSessions(assertScope: () => void, signal?: AbortSignal) {
+        const encryption = this.encryption;
+        const { serverId } = getActiveServerSnapshot();
+        const [{ listLeavingSessions }, { readListedSessionMetadata }, { getSessionName }] = await Promise.all([
+            import('./api/session/apiSessionLeaving'),
+            import('./api/session/readListedSessionMetadata'),
+            import('@/utils/sessions/sessionUtils'),
+        ]);
+        return listLeavingSessions({
+            assertScope,
+            signal,
+            readTitle: async (row) => {
+                const { metadata } = await readListedSessionMetadata(row, encryption, serverId);
+                return metadata ? getSessionName({ id: row.id, metadata }) : null;
+            },
+        });
+    }
+
+    public async exportAccountTranscripts(params: Readonly<{
+        format: import('./api/session/serializeTranscript').TranscriptExportFormat;
+        includeSubagents: boolean;
+        write: (bytes: Uint8Array) => Promise<void>;
+        retrySessionIds?: readonly string[];
+        onProgress?: (progress: Readonly<{ done: number; failed: number }>) => void;
+        signal?: AbortSignal;
+    }>) {
+        const credentials = this.credentials;
+        if (!credentials) throw new Error('Sync credentials not available');
+        const serverId = getActiveServerSnapshot().serverId;
+        const guard = this.createServerScopeGuard();
+        const shouldContinue = () => guard() && this.credentials === credentials && params.signal?.aborted !== true;
+        const { exportAccountTranscripts } = await import('./api/session/exportAccountTranscripts');
+        return exportAccountTranscripts({
+            format: params.format,
+            includeSubagents: params.includeSubagents,
+            token: credentials.token,
+            encryption: this.encryption,
+            serverId: serverId ?? '',
+            retrySessionIds: params.retrySessionIds,
+            shouldContinue,
+            write: params.write,
+            onProgress: params.onProgress,
+            request: (path, init) => {
+                if (!shouldContinue()) throw new Error('Transcript export canceled');
+                return apiSocket.request(path, { ...init, signal: params.signal });
+            },
+        });
+    }
+
+    public async exportSessionTranscript(
+        sessionId: string,
+        format: import('./api/session/serializeTranscript').TranscriptExportFormat,
+        options: Readonly<{
+            includeSubagents?: boolean;
+            signal?: AbortSignal;
+            seqs?: readonly number[];
+            onReadProgress?: (loaded: number, total: number | null) => void;
+            onFormatting?: () => void | Promise<void>;
+        }> = {},
+    ): Promise<string> {
+        const state = storage.getState();
+        const session = state.sessions[sessionId];
+        const storageKind = getSessionStorageKind(session);
+        if (!session || (!options.seqs && storageKind !== 'persisted')) throw new Error('Hosted transcript unavailable');
+        const guard = this.createSessionTranscriptSourceGuard(sessionId);
+        const [{ exportTranscript }, { readStoredSessionMessages }] = await Promise.all([
+            import('./api/session/sessionMessagesApi'),
+            import('./domains/messages/readStoredSessionMessages'),
+        ]);
+        return exportTranscript({
+            sessionId,
+            format,
+            includeSubagents: options.includeSubagents,
+            seqs: options.seqs,
+            onReadProgress: options.onReadProgress,
+            onFormatting: options.onFormatting,
+            loadedMessages: options.seqs ? readStoredSessionMessages(state, sessionId) : undefined,
+            encryptionMode: session.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+            request: storageKind === 'persisted'
+                ? this.createSessionMessagesRequest(sessionId, options.signal)
+                : async () => { throw new Error('Selected transcript messages are unavailable'); },
+            getSessionEncryption: (id) => this.encryption.getSessionEncryption(id),
+            shouldContinue: () => guard()
+                && options.signal?.aborted !== true
+                && getSessionStorageKind(storage.getState().sessions[sessionId]) === storageKind,
+        });
+    }
+
+    private createSessionMessagesRequest = (sessionId: string, signal?: AbortSignal): ((path: string) => Promise<Response>) => {
         const request = this.createSessionRequest(sessionId);
         // The messages route enforces limit <= 500 (default 150). Unlike unpaged session
         // metadata, these pages may use a native pre-resolution inactivity window.
-        return (path: string) => request(path, { method: 'GET', responseSizeBounded: true });
+        return (path: string) => request(path, { method: 'GET', responseSizeBounded: true, signal });
     }
 
     /**
@@ -4819,7 +5008,7 @@ class Sync {
                           if (!shouldContinue()) {
                               return;
                           }
-                          await this.snapshotRefreshOnResume({ mode: 'fallback', reason: 'missing-profile', shouldContinue, signal });
+                          await this.snapshotRefreshOnResume({ mode: 'fallback', shouldContinue, signal });
                           return;
                       }
 
@@ -4850,7 +5039,7 @@ class Sync {
                           if (!shouldContinue()) {
                               return;
                           }
-                          await this.snapshotRefreshOnResume({ mode: 'fallback', reason: 'changes-fallback', shouldContinue, signal });
+                          await this.snapshotRefreshOnResume({ mode: 'fallback', shouldContinue, signal });
                           return;
                       }
 
@@ -4905,7 +5094,6 @@ class Sync {
 
                         await runTasksWithLimit(
                             [
-                                () => invalidateBounded(this.purchasesSync, this.syncTuning.resumeQuickInvalidateTimeoutMs),
                                 () => invalidateBounded(this.pushTokenSync, this.syncTuning.resumeQuickInvalidateTimeoutMs),
                                 () => invalidateBounded(this.nativeUpdateSync, this.syncTuning.resumeQuickInvalidateTimeoutMs),
                             ],
@@ -4951,7 +5139,6 @@ class Sync {
                       () => invalidateBounded(this.sessionsSync, this.syncTuning.invalidateSyncAwaitTimeoutMs),
                       () => invalidateBounded(this.machinesSync, this.syncTuning.invalidateSyncAwaitTimeoutMs),
                       () => invalidateBounded(this.artifactsSync, this.syncTuning.invalidateSyncAwaitTimeoutMs),
-                      () => invalidateBounded(this.purchasesSync, this.syncTuning.invalidateSyncAwaitTimeoutMs),
                   ],
                   bootstrapConcurrencyLimit
               );
@@ -4996,12 +5183,12 @@ class Sync {
         };
 
       private snapshotRefreshOnResume = async (opts: {
-          mode: 'fallback' | 'long-offline';
-          reason: string;
+          mode: 'fallback' | 'cursor-repair';
           shouldContinue?: () => boolean;
           signal?: AbortSignal;
       }): Promise<{ status: 'complete' | 'error' }> => {
-          const shouldContinue = opts.shouldContinue ?? this.createServerScopeGuard();
+          const scopeIsCurrent = this.createServerScopeGuard();
+          const shouldContinue = () => scopeIsCurrent() && !opts.signal?.aborted && (opts.shouldContinue?.() ?? true);
           if (!shouldContinue() || this.pauseController.isPaused()) {
               return { status: 'error' };
           }
@@ -5031,6 +5218,33 @@ class Sync {
               concurrencyLimit
           );
           if (!shouldContinue() || core.some((outcome) => outcome.status !== 'completed')) return { status: 'error' };
+
+          if (opts.mode === 'cursor-repair') {
+              // The fresh queued page can leave previously paged rows in the store. A
+              // snapshot checkpoint would skip any earlier changes to those rows.
+              const fetchedIds = this.lastQueuedSessionListIds;
+              if (!fetchedIds) return { status: 'error' };
+              const retainedIds = Object.values(storage.getState().sessionListRenderables)
+                  .filter((row) => row.archivedAt == null && !fetchedIds.has(row.id))
+                  .map((row) => row.id);
+              if (retainedIds.length > 0) {
+                  try {
+                      await this.fetchSessions({
+                          sessionListScope: 'required',
+                          requiredHydrationSessionIds: retainedIds,
+                          signal: opts.signal,
+                      });
+                  } catch (error) {
+                      if (shouldContinue()) {
+                          syncReliabilityTelemetry.recordCritical('sync.cursor.snapshotRetainedSessionsFailed', {
+                              error: error instanceof Error ? error.message : String(error),
+                          });
+                      }
+                      return { status: 'error' };
+                  }
+                  if (!shouldContinue()) return { status: 'error' };
+              }
+          }
 
           await this.refreshSessionDraftRepositoryForSync({ forceSnapshotHydration: true });
           if (!shouldContinue()) return { status: 'error' };
@@ -5108,7 +5322,8 @@ class Sync {
 
     public refreshSessions = async (options?: Readonly<{ awaitSessionListHydration?: boolean }>) => {
         if (options?.awaitSessionListHydration === true) {
-            return await this.fetchSessions({ awaitSessionListHydration: true });
+            await this.fetchSessions({ awaitSessionListHydration: true });
+            return;
         }
         return this.sessionsSync.invalidateAndAwait();
     }
@@ -5120,7 +5335,7 @@ class Sync {
     public patchSessionMetadataWithRetry = async (
         sessionId: string,
         updater: (metadata: Metadata) => Metadata,
-        options?: Readonly<{ serverId?: string | null }>,
+        options?: Readonly<{ serverId?: string | null; skipUnchanged?: boolean }>,
     ): Promise<void> => {
         await this.updateSessionMetadataWithRetry(sessionId, updater, options);
     }
@@ -5613,21 +5828,24 @@ class Sync {
         }
     }
 
-    private syncPurchases = async () => {
+    private configureStoreObserver = async () => {
         const generation = this.serverScopeGeneration;
         const { shouldContinue } = createSyncGenerationGuard({
             capturedGeneration: generation,
             getCurrentGeneration: () => this.serverScopeGeneration,
         });
-        await syncPurchasesEngine({
-            serverID: this.serverID,
-            revenueCatInitialized: this.revenueCatInitialized,
+        const accountId = this.serverID;
+        const snapshot = await getServerFeaturesSnapshot();
+        if (!shouldContinue() || snapshot.status !== 'ready') return;
+        if (readServerEnabledBit(snapshot.features, 'plans') !== true && readServerEnabledBit(snapshot.features, 'supporter') !== true) return;
+        await refreshAccountPlan();
+        if (!shouldContinue()) return;
+        const { status, data } = getAccountPlanEntry();
+        const storePlansOffered = status === 'ready' && hasNativeStoreOffers(data);
+        await ensurePurchasesConfiguredAtLaunch({
+            accountId,
+            storePlansOffered,
             shouldContinue,
-            setRevenueCatInitialized: (next) => {
-                if (!shouldContinue()) return;
-                this.revenueCatInitialized = next;
-            },
-            applyPurchases: (customerInfo) => storage.getState().applyPurchases(customerInfo),
         });
     }
 
@@ -5707,6 +5925,10 @@ class Sync {
     }
 
     private fetchMessages = async (sessionId: string) => {
+        // Decide what to fetch from the transcript this client has already received: live rows
+        // still waiting for their frame are applied first, so a gap fetch starts at the covered prefix.
+        const settling = settleReceivedSessionMessages(sessionId);
+        if (settling) await settling;
         if (this.hasFetchedSessionsSnapshotForActiveServer && !this.isSessionKnownOnResolvedOwnerServer(sessionId)) {
             // Do not fetch messages when we cannot resolve the session to either the active server
             // or a locally known owner server. This avoids cross-server message fetches. The owner
@@ -5728,6 +5950,17 @@ class Sync {
 
           const session = storage.getState().sessions[sessionId] ?? null;
           const directSessionLink = readDirectSessionLink(session?.metadata);
+          if (session?.cloudCopyLeftAt != null) {
+              const decision = resolveRuntimeFeatureDecisionFromSnapshot({
+                  featureId: 'sessions.direct',
+                  snapshot: { status: 'loading' },
+                  settings: storage.getState().settings,
+              });
+              if (!directSessionLink || decision?.state !== 'enabled') {
+                  storage.getState().applyMessagesLoaded(sessionId);
+                  return;
+              }
+          }
           const replacesDirectTranscript = !directSessionLink && (
               this.directSessionTailStateBySessionId.has(sessionId)
               || this.sessionMessagesTailDiscontinuityBySessionId.get(sessionId)?.kind === 'opaque'
@@ -5962,6 +6195,9 @@ class Sync {
               this.explicitSessionTailProbeIds.delete(sessionId);
           }
           if (isCatchUpWork) {
+              if (offlineForMs > 0 && shouldContinue()) {
+                  await this.repairInPlaceRowsAfterOffline(sessionId);
+              }
               this.markSocketOfflineCatchUpConsumedForSession(sessionId, offlineForMs);
           }
       }
@@ -6590,6 +6826,7 @@ class Sync {
           sidechainId?: string | null;
           beforeSeqOverride?: number;
           limit?: number;
+          waitForApply?: () => Promise<void>;
       }>): Promise<{
           loaded: number;
           hasMore: boolean;
@@ -6679,6 +6916,12 @@ class Sync {
                           return { loaded: 0, hasMore: true, status: 'not_ready' };
                       }
                       const normalizedMessages = normalizeDirectTranscriptMessages(page.items);
+                      if (normalizedMessages.length > 0 && params.waitForApply) {
+                          await params.waitForApply();
+                          if (!shouldContinue() || this.directSessionTailStateBySessionId.get(params.sessionId) !== acceptedWindow) {
+                              return { loaded: 0, hasMore: knownHasMore ?? true, status: 'not_ready' };
+                          }
+                      }
                       let changedMessageIds: readonly string[] = [];
                       if (normalizedMessages.length > 0) {
                           changedMessageIds = this.applyMessages(params.sessionId, normalizedMessages, { notifyVoice: false }).changed;
@@ -6783,6 +7026,7 @@ class Sync {
                   request: requestMessages,
                   sessionReceivedMessages: this.sessionReceivedMessages,
                   applyMessages: (sid, messages) => this.applyMessages(sid, messages, { notifyVoice: false }),
+                  waitForApply: params.waitForApply,
                   ...this.getMessageDecryptBatchOptions(),
                   log,
               });
@@ -6881,7 +7125,7 @@ class Sync {
           hasMore: boolean;
           status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
       }> {
-          return this.loadOlderMessagesForChain({ sessionId, scope: 'main', limit: options?.limit });
+          return this.loadOlderMessagesForChain({ sessionId, scope: 'main', limit: options?.limit, waitForApply: options?.waitForApply });
       }
 
       public async loadOlderMessagesFromCursor(sessionId: string, beforeSeq: number, options?: LoadOlderMessagesOptions): Promise<{
@@ -6889,7 +7133,13 @@ class Sync {
           hasMore: boolean;
           status: 'loaded' | 'no_more' | 'not_ready' | 'in_flight';
       }> {
-          return this.loadOlderMessagesForChain({ sessionId, scope: 'main', beforeSeqOverride: beforeSeq, limit: options?.limit });
+          return this.loadOlderMessagesForChain({
+              sessionId,
+              scope: 'main',
+              beforeSeqOverride: beforeSeq,
+              limit: options?.limit,
+              waitForApply: options?.waitForApply,
+          });
       }
 
       public async loadTargetWindowMessages(
@@ -7585,12 +7835,35 @@ class Sync {
           return new Set();
       }
 
+      /**
+       * `afterSeq` catch-up does not read a row again after this device has its seq, and the
+       * changes feed keeps only the latest hint per session. So a tool result or a streamed reply
+       * that was finished in place while the socket was down stays unfinished here. Re-read those
+       * rows over HTTP after each offline catch-up, also before the socket is back; nothing is
+       * fetched when no tool is running and no segment is streaming.
+       */
+      private async repairInPlaceRowsAfterOffline(sessionId: string): Promise<void> {
+          const targets = collectOfflineRevisionRepairTargets(storage.getState().sessionMessages[sessionId]?.reducerState);
+          if (!targets) return;
+          try {
+              await this.fetchStaleTranscriptRegion(sessionId, targets);
+          } catch (error) {
+              log.log(`[sync] In-place row repair after offline failed for ${sessionId}: ${String(error)}`);
+          }
+      }
+
       private async repairDeferredStaleTranscriptRegion(
           sessionId: string,
           staleSnapshot: Readonly<{ minSeq: number | null; messageIds: readonly string[]; messageSeqs?: Readonly<Record<string, number>> }>,
       ): Promise<void> {
           const expectedMessageSeqs = readStaleTranscriptMessageSeqs(this.deferredTranscriptState, sessionId);
           const resolvedMessageIds = await this.fetchStaleTranscriptRegion(sessionId, staleSnapshot);
+          traceTranscriptMerge('stale-repair', () => ({
+              sessionId,
+              minSeq: staleSnapshot.minSeq,
+              requested: staleSnapshot.messageIds,
+              resolved: Array.from(resolvedMessageIds),
+          }));
           if (!staleSnapshot.messageIds.every((messageId) => resolvedMessageIds.has(messageId))) return;
           this.deferredTranscriptState = acknowledgeStaleTranscriptRepair(
               this.deferredTranscriptState,
@@ -7607,6 +7880,12 @@ class Sync {
               messageIds: repair.messageIds,
               messageSeqs: repair.messageSeqs,
           });
+          traceTranscriptMerge('changes-repair', () => ({
+              sessionId: repair.sessionId,
+              minSeq: repair.minSeq,
+              requested: repair.messageIds,
+              resolved: Array.from(resolvedMessageIds),
+          }));
           if (!repair.messageIds.every((messageId) => resolvedMessageIds.has(messageId))) {
               throw new Error('Durable transcript revision could not be materialized');
           }
@@ -7626,6 +7905,7 @@ class Sync {
 
 	          apiSocket.onStatusChange((status) => {
 	              this.socketStatus = status;
+                  traceTranscriptMerge('socket-status', () => ({ status }));
 	              if (status === 'connected') {
 	                  const shouldClosePostSubscriptionGap = this.postSubscriptionChangesCatchUpPending;
 	                  this.postSubscriptionChangesCatchUpPending = false;
@@ -7937,7 +8217,7 @@ class Sync {
                         aborted = true;
                         return { status: 'error' };
                     }
-                    const snapshot = await this.snapshotRefreshOnResume({ mode: 'long-offline', reason: 'snapshot-refresh', shouldContinue, signal: opts.signal });
+                    const snapshot = await this.snapshotRefreshOnResume({ mode: 'cursor-repair', shouldContinue, signal: opts.signal });
                     if (!shouldContinue()) {
                         aborted = true;
                         return { status: 'error' };
@@ -7973,6 +8253,7 @@ class Sync {
                             friendRequests: () => invalidateForResume(this.friendRequestsSync),
                             feed: () => invalidateForResume(this.feedSync),
                             automations: () => invalidateForResume(this.automationsSync),
+                            accountPlan: async () => invalidateAccountPlan(),
                             pets: () => fetchAndApplyAccountPets({
                                 credentials: this.credentials,
                                 readScope: () => storage.getState().petsScope,
@@ -8066,12 +8347,12 @@ class Sync {
                             });
                         },
                         convergePendingForSession: (sessionId) => this.fetchPendingMessages(sessionId),
-                        materializeSessionDraft: async (address) => {
+                        materializeSessionDraft: async (address, known) => {
                             const scope = getActiveServerAccountScope();
                             if (!scope || !shouldContinue()) {
                                 throw new Error('Session draft scope changed before materialization');
                             }
-                            await materializeExactSessionDraft(scope, address);
+                            await materializeExactSessionDraft(scope, address, known);
                             if (
                                 !shouldContinue()
                                 || !areServerAccountScopesEqual(getActiveServerAccountScope(), scope)
@@ -8146,6 +8427,10 @@ class Sync {
             });
             if (!shouldContinue()) return;
             if (!result.ok) {
+                if (result.errorCode === 'not_found') {
+                    this.retireLocalSession(normalized, scopedServerId);
+                    return;
+                }
                 log.log(`[Sync.socketHydrateSession] ${reason} failed for ${normalized}: ${result.errorCode ?? 'unknown'}`);
                 this.sessionsSync.invalidate();
                 return;
@@ -8188,7 +8473,10 @@ class Sync {
               sourceServerId,
               shouldContinue,
               artifactDataKeys: this.artifactDataKeys,
-              applySessions: (sessions) => this.applySessions(sessions),
+              retireSession: ({ sessionId }) => this.retireLocalSession(sessionId, sourceServerId),
+              // Stable identity: the socket session coalescer flushes everything queued when its
+              // apply handler changes, so a per-update closure would publish every arrival alone.
+              applySessions: this.applySessions,
               fetchSessions: () => {
                   fireAndForget(this.fetchSessions(), {
                       tag: 'Sync.handleUpdate.fetchSessions',
@@ -8204,6 +8492,10 @@ class Sync {
               },
               applyMessages: (sessionId, messages) => this.applyMessages(sessionId, messages),
                 onSessionVisible: (sessionId) => this.onSessionVisible(sessionId),
+              onPendingQueueSettled: (sessionId) => this.requestTranscriptReconciliationForUncommittedLocalOutbound(
+                  sessionId,
+                  'socket_pending_changed',
+              ),
                 isSessionMessagesLoaded: (sessionId) => storage.getState().sessionMessages[sessionId]?.isLoaded === true,
                 getSessionMaterializedMaxSeq: (sessionId) => this.sessionMaterializedMaxSeqById[sessionId] ?? 0,
               markSessionMaterializedMaxSeq: (sessionId, seq) => this.markSessionMaterializedMaxSeq(sessionId, seq),
@@ -8224,7 +8516,10 @@ class Sync {
             invalidateAutomations: () => this.automationsSync.invalidate(),
             invalidateAutomationsCoalesced: () => this.automationsSync.invalidateCoalesced(),
             invalidateTodos: () => this.todosSync.invalidate(),
-            onTaskLifecycleEvent: (sessionId, event) => this.applySessionThinkingFromTaskLifecycle(sessionId, event),
+            onTaskLifecycleEvent: (sessionId, event) => {
+                this.applySessionThinkingFromTaskLifecycle(sessionId, event);
+                publishSessionSupporterAskSignal(sessionId, event.type);
+            },
             log,
         });
     }
@@ -8233,7 +8528,7 @@ class Sync {
         flushActivityUpdatesEngine({
             updates,
             sourceServerId: options?.sourceServerId,
-            applySessions: (sessions) => this.applySessions(sessions),
+            applySessions: this.applySessions,
         });
     }
 
@@ -8432,7 +8727,7 @@ class Sync {
                     voiceHooks.onReady(sessionId, liveEffectMessages);
                 }
                 if (notifyActivity) {
-                    notifyActivityReady(sessionId, liveEffectMessages);
+                    notifyActivityReady(sessionId, liveEffectMessages, result.latestReadyEventSeq);
                 }
             }
         }

@@ -1761,6 +1761,38 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     expect((client as any).agentQueueEchoSuppressedLocalIds.has(localId)).toBe(true);
   });
 
+  it('lets an unresolved steer claim leave the next steer to the server claim rule', async () => {
+    const client = await createClient({
+      latestTurnStatus: 'in_progress',
+      pendingCount: 3,
+      pendingVersion: 1,
+    });
+    const claimWithProviderAction = async (localId: string, providerAction: 'steer' | 'send') => {
+      const materialized = createProviderDeliveryMaterializeResult(localId);
+      materializeNextMock.mockResolvedValueOnce({
+        ...materialized,
+        pendingQueueState: { known: true, pendingCount: 3, pendingBlockedCount: 0, pendingVersion: 2 },
+        message: {
+          ...materialized.message,
+          requestedAction: { v: 1 as const, kind: providerAction === 'steer' ? 'steer_if_active' as const : 'enqueue' as const },
+          providerAction,
+        },
+      });
+      await expect(client.materializeNextPendingMessageSafely({
+        reconcileWhenEmpty: 'force',
+        activeTurnSteerability: 'steerable',
+      })).resolves.toMatchObject({ type: 'materialized', localId });
+    };
+
+    // The provider queues steers natively, so an unaccepted steer does not hold back the next one.
+    await claimWithProviderAction('held-steer', 'steer');
+    expect(client.shouldAttemptPendingMaterialization({ activeTurnSteerability: 'steerable' })).toBe(true);
+
+    // Any other unresolved claim keeps one provider invocation at a time.
+    await claimWithProviderAction('held-send', 'send');
+    expect(client.shouldAttemptPendingMaterialization({ activeTurnSteerability: 'steerable' })).toBe(false);
+  });
+
   it('preserves unresolved-head backpressure instead of reporting no pending work', async () => {
     const client = await createClient({
       latestTurnStatus: 'completed',
@@ -2750,6 +2782,26 @@ describe('ApiSessionClient pending-queue turn-end drain', () => {
     expect(client.getCommittedUserMessageSeq('claimed-provider-local')).toBe(43);
   });
 
+
+  it('does not hold a provider-claimed prompt for a transcript seq that commits only after acceptance', async () => {
+    const client = await createClient({
+      latestTurnStatus: 'completed',
+      pendingCount: 1,
+      pendingVersion: 1,
+      metadata: { deliveredUserMessageSeqV1: 0 },
+    });
+    client.onUserMessage(() => {});
+    materializeNextMock.mockResolvedValue(createProviderDeliveryMaterializeResult('first-turn-local'));
+    await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' });
+
+    const tooLate = Symbol('timeout');
+    const seq = await Promise.race([
+      client.waitForCommittedUserMessageSeq('first-turn-local', { timeoutMs: 5_000 }),
+      new Promise((resolve) => setTimeout(() => resolve(tooLate), 200)),
+    ]);
+
+    expect(seq).toBeNull();
+  });
 
   it('waits for in-flight accepted pending-delivery resolution before closing', async () => {
     const deliveryState = { mode: 'provider' as const, unresolved: true };

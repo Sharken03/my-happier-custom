@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
 import { summarizeReleaseStatus } from './summarize-release-status.mjs';
+import { parseReleaseVerificationRisks } from '../release-validation/release-risk.mjs';
 
 /** @param {Record<string, string | undefined>} env @param {string} name */
 const value = (env, name) => env[name] === 'true';
@@ -29,10 +30,10 @@ export function projectReleaseStatus(mode, env) {
   const sourceSha = env.SOURCE_SHA;
   const exact = (name) => result(env, name) === 'success';
   const requested = (id, requestedValue, required, evidence) => ({ id, requested: requestedValue, required, evidence });
-  const observed = (id, name, verified, recoveryHint) => ({
+  const observed = (id, name, verified, recoveryHint, identity = {}) => ({
     id,
     result: result(env, name),
-    identity: { sourceSha, verified },
+    identity: { sourceSha, verified, ...identity },
     recoveryHint,
   });
   const candidate = (id, product, requestedValue, resultName, versionName, resumeVerifiedName, recoveryHint) => {
@@ -44,7 +45,7 @@ export function projectReleaseStatus(mode, env) {
     return {
       id,
       result: requestedValue ? (verified ? 'success' : result(env, resultName)) : 'skipped',
-      identity: { sourceSha, verified, ...(verified ? { product, version } : {}) },
+      identity: { sourceSha, verified, ...(requestedValue && exact(resultName) && version ? { product, version } : {}) },
       recoveryHint,
     };
   };
@@ -116,6 +117,7 @@ export function projectReleaseStatus(mode, env) {
       item('ui_mobile', false, 'accepted', 'MOBILE_RESULT', false, { job: 'ui_mobile' }),
       item('ui_desktop', false, 'accepted', 'DESKTOP_RESULT', false, { job: 'ui_desktop' }, { candidateOriginRunId: desktopOriginRunId }),
       item('docker', false, 'accepted', 'DOCKER_RESULT', false, { job: 'docker' }),
+      item('npm', false, 'accepted', 'NPM_RESULT', false, { job: 'publish_npm' }),
       item('post_promotion_identity', false, 'verified', 'POST_PROMOTION_RESULT', exact('POST_PROMOTION_RESULT'), { job: 'verify_promoted' }),
     ];
     return summarizeReleaseStatus({
@@ -162,7 +164,8 @@ export function projectReleaseStatus(mode, env) {
       ...(env.GITHUB_LATEST_RESULT === undefined ? [] : [accepted('github_latest', 'GITHUB_LATEST_RESULT', '', { job: 'promote_github_latest' })]),
       ...(env.HOMEBREW_RESULT === undefined ? [] : [accepted('homebrew_tap', 'HOMEBREW_RESULT', '', { job: 'publish_homebrew_tap' })]),
       observed('candidate', 'CANDIDATE_RESULT', exact('CANDIDATE_RESULT'), { job: 'prepare_release_candidate' }),
-      observed('immutable_candidate_verification', 'IMMUTABLE_VERIFICATION_RESULT', exact('IMMUTABLE_VERIFICATION_RESULT'), { job: 'verify_release_candidates' }),
+      observed('immutable_candidate_verification', 'IMMUTABLE_VERIFICATION_RESULT', exact('IMMUTABLE_VERIFICATION_RESULT'), { job: 'verify_release_candidates' },
+        env.VERIFICATION_RISKS_JSON ? { verificationRisks: parseReleaseVerificationRisks(JSON.parse(env.VERIFICATION_RISKS_JSON)) } : {}),
       candidate('cli-immutable-candidate', 'cli', request.cli, 'CLI_CANDIDATE_RESULT', 'CLI_VERSION', 'CLI_RESUME_VERIFIED', { job: 'publish_cli_binaries' }),
       candidate('hstack-immutable-candidate', 'stack', request.stack, 'STACK_CANDIDATE_RESULT', 'STACK_VERSION', 'HSTACK_RESUME_VERIFIED', { job: 'publish_hstack_binaries' }),
       candidate('server-immutable-candidate', 'server', request.server, 'SERVER_CANDIDATE_RESULT', 'SERVER_VERSION', 'SERVER_RESUME_VERIFIED', { job: 'publish_server_runtime' }),

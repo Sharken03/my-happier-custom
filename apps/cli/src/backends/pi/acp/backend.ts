@@ -5,7 +5,10 @@ import type { PiBridgeSessionConfig } from '@/backends/pi/bridgeExtension';
 import {
   resolvePiBrokerExtensionArgs,
 } from '@/backends/pi/brokerExtension';
-import { PiRpcBackend } from '@/backends/pi/rpc/PiRpcBackend';
+import { PI_BRIDGE_HOST_TOOLS_FD } from '@/backends/pi/bridgeExtension/piBridgeExtensionEnv';
+import type { PiSubagentSessionObservation } from '@/backends/pi/rpc/piSubagentSidechainMirror';
+import { PiRpcBackend, type PiHostToolCallChannel, type PiRpcSpawnOptions } from '@/backends/pi/rpc/PiRpcBackend';
+import type { PiRpcChannelHost } from '@/backends/pi/rpc/piRpcChannel';
 import { readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { requireProviderCliLaunchSpec } from '@/runtime/managedTools/requireProviderCliLaunchSpec';
 import { parsePermissionIntentAlias, providers } from '@happier-dev/agents';
@@ -34,6 +37,23 @@ export interface PiBackendOptions extends AgentFactoryOptions {
     extensionPath: string;
     sessionConfig: PiBridgeSessionConfig;
   }>;
+  /**
+   * Serves the bridge's Happier tool calls in the host process. With a tools bridge, the
+   * launcher then gives Pi the host pipe and names it in the session config, so no
+   * `happier tools serve` process starts for this session.
+   */
+  serveHostToolCalls?: ((channel: PiHostToolCallChannel) => void) | null;
+  /** Mirrors `pi-subagents` child sessions into the subagent tool call's sidechain. */
+  observeSubagentSessions?: ((observation: PiSubagentSessionObservation) => void) | null;
+  /**
+   * `interactive` launches Pi's native TUI (the user's terminal) instead of the headless RPC
+   * child. Omitting it keeps today's RPC launch.
+   */
+  launchMode?: 'rpc' | 'interactive';
+  /** Transport to the interactive Pi (shared local control); omitted for the RPC child. */
+  channelHost?: PiRpcChannelHost;
+  continueRecentSession?: PiRpcSpawnOptions['continueRecentSession'];
+  onSessionOpened?: PiRpcSpawnOptions['onSessionOpened'];
 }
 
 // `null` means Happier must not override Pi's native tool catalog. Passing
@@ -55,21 +75,28 @@ export function buildPiToolsForPermissionMode(permissionMode?: string): string[]
   return ['read', 'grep', 'find', 'ls'];
 }
 
-export function buildPiRpcArgs(opts?: Readonly<{
+type PiLaunchPolicyArgsOptions = Readonly<{
   permissionMode?: PermissionMode;
   thinkingLevel?: string | null;
   extensionToolNames?: readonly string[];
-}>): string[] {
+}>;
+
+/** Tool and thinking policy shared by the RPC child and the native interactive terminal. */
+function buildPiLaunchPolicyArgs(opts?: PiLaunchPolicyArgsOptions): string[] {
   const permissionMode = opts?.permissionMode;
   const restrictedTools = buildPiToolsForPermissionMode(permissionMode);
   const tools = restrictedTools
     ? [...new Set([...restrictedTools, ...(opts?.extensionToolNames ?? [])])]
     : null;
-  const args: string[] = ['--mode', 'rpc'];
+  const args: string[] = [];
   if (tools) args.push('--tools', tools.join(','));
   const thinking = providers.pi.normalizePiThinkingLevel(opts?.thinkingLevel);
   if (thinking) args.push('--thinking', thinking);
   return args;
+}
+
+export function buildPiRpcArgs(opts?: PiLaunchPolicyArgsOptions): string[] {
+  return ['--mode', 'rpc', ...buildPiLaunchPolicyArgs(opts)];
 }
 
 type PiConnectedServiceLaunchSelection = Readonly<{
@@ -92,8 +119,8 @@ function resolvePiLaunchSelectionForConnectedService(serviceId: string): PiConne
   }
 }
 
-function resolvePiLaunchSelectionFromConnectedServiceSelection(
-  env: Readonly<Record<string, string>>,
+export function resolvePiLaunchSelectionFromConnectedServiceSelection(
+  env: Readonly<NodeJS.ProcessEnv>,
 ): PiConnectedServiceLaunchSelection | null {
   for (const selection of readConnectedServiceChildSelectionsFromEnv(env)) {
     const launchSelection = resolvePiLaunchSelectionForConnectedService(selection.serviceId);
@@ -126,6 +153,9 @@ export function createPiBackend(options: PiBackendOptions): AgentBackend {
   const thinkingLevel = providers.pi.resolvePiThinkingLevelFromEnv(env);
   const launchSelection = resolvePiLaunchSelectionFromConnectedServiceSelection(env);
   const launch = requireProviderCliLaunchSpec('pi', { processEnv });
+  const interactive = options.launchMode === 'interactive';
+  // The host pipe exists only on a Pi child this backend spawns, not on the native terminal.
+  const serveHostToolCalls = options.happyToolsBridge && !interactive ? options.serveHostToolCalls ?? null : null;
   return new PiRpcBackend({
     cwd: options.cwd,
     command: launch.command,
@@ -145,7 +175,7 @@ export function createPiBackend(options: PiBackendOptions): AgentBackend {
           launchSelection.modelScope,
         ]
         : []),
-      ...buildPiRpcArgs({
+      ...(interactive ? buildPiLaunchPolicyArgs : buildPiRpcArgs)({
         permissionMode: options.permissionMode,
         thinkingLevel,
         extensionToolNames: options.happyToolsBridge?.sessionConfig.directTools.map((tool) => tool.name),
@@ -153,17 +183,26 @@ export function createPiBackend(options: PiBackendOptions): AgentBackend {
     ],
     happierSessionId: options.happierSessionId ?? null,
     toolsBridgeConfigText: options.happyToolsBridge
-      ? JSON.stringify(options.happyToolsBridge.sessionConfig)
+      ? JSON.stringify({
+        ...options.happyToolsBridge.sessionConfig,
+        ...(serveHostToolCalls ? { hostToolsFd: PI_BRIDGE_HOST_TOOLS_FD } : {}),
+      } satisfies PiBridgeSessionConfig)
       : null,
+    serveHostToolCalls,
+    observeSubagentSessions: options.observeSubagentSessions ?? null,
     // The append text is delivered as a protected temp file by the backend itself; the
     // args above must never carry the literal prompt content.
     appendSystemPromptText: options.appendSystemPromptText ?? null,
     permissionHandler: options.permissionHandler,
+    continueRecentSession: options.continueRecentSession,
+    onSessionOpened: options.onSessionOpened,
+    ...(options.channelHost ? { channelHost: options.channelHost } : {}),
     env: {
       ...env,
       NODE_ENV: 'production',
       DEBUG: '',
-      CI: '1',
+      // CI tells Pi it has no interactive user; it must never reach the native TUI.
+      ...(interactive ? {} : { CI: '1' }),
     },
   });
 }
