@@ -65,8 +65,15 @@ test('one trusted reusable workflow resolves prior release candidates by exact r
   assert.match(source, /--artifact-id "\$STATUS_ARTIFACT_ID"/);
   assert.match(source, /--artifact-digest "\$EXPECTED_DIGEST"/);
   assert.match(source, /resolve-release-resume\.mjs[\s\S]*--mode resolve/);
-  assert.equal((source.match(/\/jobs\?filter=latest&per_page=100/g) ?? []).length, 1, 'one canonical origin retrieval owns nested completion evidence');
+  assert.equal((source.match(/\/jobs\?filter=latest&per_page=50/g) ?? []).length, 1, 'one canonical origin retrieval owns nested completion evidence');
   assert.match(source, /--jobs-json "\$RUNNER_TEMP\/resume-jobs.json"/);
+  const resolveStep = resolveJob.steps.find((step) => /--mode resolve/.test(step.run ?? ''));
+  // The resolver reads public releases and tags to recover legacy published candidates.
+  assert.equal(resolveStep?.env?.GH_TOKEN, '${{ github.token }}', 'resolve step can call the GitHub API');
+  // GitHub's run listing endpoints returned transient HTTP 502s three times on 2026-11-17.
+  assert.match(source, /gh_api_paginate_retry\(\) \{[\s\S]*for attempt in 1 2 3/, 'origin retrieval retries transient GitHub API failures');
+  assert.match(source, /gh_api_paginate_retry "repos\/\$\{GH_REPO\}\/actions\/runs\/\$\{ORIGIN_RUN_ID\}\/jobs\?filter=latest&per_page=50" "\$RUNNER_TEMP\/resume-jobs.json"/);
+  assert.match(source, /gh_api_paginate_retry "repos\/\$\{GH_REPO\}\/actions\/runs\/\$\{ORIGIN_RUN_ID\}\/artifacts\?per_page=100" "\$RUNNER_TEMP\/resume-artifacts.json"/);
 
   const ui = workflow('promote-ui.yml');
   const mobile = workflow('build-ui-mobile-local.yml');
@@ -74,8 +81,8 @@ test('one trusted reusable workflow resolves prior release candidates by exact r
     assert.equal(ui.on.workflow_call.inputs[input]?.type, 'boolean');
     assert.equal(ui.on.workflow_call.inputs[input]?.default, false);
   }
-  const evaluate = (expression, inputs) => Function('inputs', 'needs', `return ${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')};`)(
-    inputs, { promote: { result: 'success' } },
+  const evaluate = (expression, inputs) => Function('inputs', 'needs', 'cancelled', `return ${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')};`)(
+    inputs, { validate_candidate: { result: 'success' } }, () => false,
   );
   const fresh = { expo_action: 'full', ui_ota_complete: false, ui_native_ios_complete: false, ui_native_android_complete: false, ui_apk_complete: false };
   const complete = { ...fresh, ui_ota_complete: true, ui_native_ios_complete: true, ui_native_android_complete: true, ui_apk_complete: true };
@@ -182,12 +189,13 @@ test('full release resume binds the prior run to the same operation and authoriz
     ['publish_ui_web', 'ui_web_version'],
   ]) {
     assert.ok(needs(parsed.jobs[jobName]).includes('resolve_resume'));
-    assert.equal(parsed.jobs[jobName].with.resume_version, `\${{ needs.resolve_resume.outputs.${output} }}`);
+    const candidateFallback = jobName === 'publish_ui_web' ? ' || needs.plan.outputs.reuse_ui_web_version' : '';
+    assert.equal(parsed.jobs[jobName].with.resume_version, `\${{ needs.resolve_resume.outputs.${output}${candidateFallback} }}`);
   }
   const statusProjection = parsed.jobs.release_status.steps.find((step) => String(step.name).includes('Project release status'));
   assert.match(statusProjection.run, /project-release-status\.mjs/);
   assert.equal(statusProjection.env.CLI_VERSION, '${{ needs.publish_cli_binaries.outputs.version }}');
-  assert.equal(statusProjection.env.CLI_RESUME_VERIFIED, "${{ needs.verify_cli_candidate.result == 'success' }}");
+  assert.equal(statusProjection.env.CLI_RESUME_VERIFIED, "${{ needs.verify_candidates.outputs.cli_verified == 'true' }}");
   assert.equal(statusProjection.env.IMMUTABLE_VERIFICATION_RESULT, '${{ needs.verify_release_candidates.result }}');
   assert.match(String(parsed.jobs.plan.outputs.publish_docker_needed), /needs\.resolve_resume\.outputs\.docker_requested == 'true'/);
   assert.match(String(parsed.jobs.plan.outputs.publish_docker_relay_needed), /docker_requested == 'true' && needs\.resolve_resume\.outputs\.server_requested == 'true'/);
@@ -209,7 +217,7 @@ test('full release resume binds the prior run to the same operation and authoriz
   assert.equal(statusProjection.env.CLI_ROLLING_RESUME_COMPLETE, '${{ needs.resolve_resume.outputs.cli_rolling_complete }}');
   assert.ok(needs(parsed.jobs.deploy_ui).includes('resolve_resume'));
   assert.match(String(parsed.jobs.deploy_plan.outputs.deploy_ui_requested), /needs\.resolve_resume\.outputs\.deploy_ui_requested == 'true'/);
-  assert.match(String(parsed.jobs.deploy_plan.outputs.deploy_ui_web), /contains\(format\(',\{0\},', inputs\.deploy_targets\), ',ui,'\)/);
+  assert.equal(parsed.jobs.deploy_plan.outputs.deploy_ui_web, "${{ needs.resolve_resume.outputs.deploy_ui_web_requested == 'true' || needs.plan.outputs.publish_ui_web_needed == 'true' }}");
   assert.match(String(parsed.jobs.deploy_ui.if), /needs\.deploy_plan\.outputs\.deploy_ui_requested == 'true'/);
   assert.match(String(parsed.jobs.deploy_ui.if), /needs\.deploy_plan\.outputs\.deploy_ui_resume_complete != 'true'/);
   assert.match(String(parsed.jobs.deploy_plan.outputs.deploy_ui_resume_complete), /needs\.resolve_resume\.outputs\.deploy_ui_complete == 'true'/);
@@ -330,4 +338,14 @@ test('release.yml defaults its replaceable status artifact to the canonical name
   );
   assert.ok(upload, 'release.yml must upload the selected release status artifact');
   assert.equal(upload.with.overwrite, true);
+});
+
+test('a resumed release still deploys the server when an earlier attempt already promoted its runtime', () => {
+  // Release rel_6f62b94c (2026-11-26): attempt 2 promoted the server runtime, then deploy_server failed on a transient
+  // GitHub 404. Later attempts skipped promote_server_runtime as complete, and deploy_server required it to succeed in
+  // the same attempt, so it never ran again and production's verification, promotion and Latest stayed skipped.
+  const deployServer = workflow('release-channel.yml').jobs.deploy_server;
+  assert.match(deployServer.if, /\(needs\.promote_server_runtime\.result == 'success' \|\| needs\.resolve_resume\.outputs\.server_rolling_complete == 'true'\)/);
+  assert.doesNotMatch(deployServer.if, /&& needs\.promote_server_runtime\.result == 'success' &&/);
+  assert.equal(deployServer.with.server_version, "${{ needs.promote_server_runtime.outputs.version || needs.resolve_resume.outputs.server_version }}");
 });

@@ -76,6 +76,59 @@ async function waitForCondition(
   throw new Error(message);
 }
 
+// Observe the real owners without replacing their decisions. Only emit allowlisted,
+// non-secret facts after a failure; successful CI runs remain quiet.
+async function diagnoseLateDirectProfileRegistration(expectedRevision: string): Promise<() => string> {
+  const admission = await import('./connectedServices/startup/runtimeTargetRegistration');
+  const projection = await import('./connectedServices/accountGroups/generation/connectedServiceProjectionSnapshot');
+  const reconciliation = await import('./connectedServices/accountGroups/generation/reconcileConnectedServiceAuthGroupGenerations');
+  const startup = await import('./connectedServices/startup/refreshStartup');
+  const { ConnectedServiceRuntimeRegistry } = await import('./connectedServices/runtimeRegistry/registry');
+  const admitted = vi.spyOn(admission, 'shouldReconcileConnectedServiceRuntimeTargetRegistration');
+  const snapshots = vi.spyOn(projection, 'parseConnectedServiceProjectionSnapshot');
+  const deltas = vi.spyOn(projection, 'diffConnectedServiceProjectionSnapshots');
+  const refresh = vi.spyOn(startup, 'startConnectedServiceRefreshStartup');
+  const generations = vi.spyOn(reconciliation, 'reconcileConnectedServiceAuthGroupGenerationForRuntimeTarget');
+  const direct = vi.spyOn(reconciliation, 'reconcileConnectedServiceDirectCredentialRevisionForRuntimeTarget');
+  const registrations = vi.spyOn(ConnectedServiceRuntimeRegistry.prototype, 'listTargetRegistrations');
+  const current = vi.spyOn(ConnectedServiceRuntimeRegistry.prototype, 'isCurrentTargetRegistration');
+
+  return () => `Late direct-profile reconciliation gates: ${JSON.stringify({
+      registrationAdmission: admitted.mock.results.map(result => (
+        result.type === 'return' ? result.value : result.type
+      )),
+      snapshotEpochSelection: {
+        snapshots: snapshots.mock.results.map(result => {
+          if (result.type !== 'return') return { outcome: result.type };
+          const boundary = result.value.resolveCredentialBoundary('openai-codex', 'direct');
+          return {
+            status: boundary.status,
+            expectedRevision: boundary.status === 'present' && boundary.credentialRevision === expectedRevision,
+          };
+        }),
+        deltas: deltas.mock.results.map(result => result.type === 'return' ? {
+          groups: result.value.changedGroupScopes.length,
+          credentials: result.value.changedCredentialBoundaries.length,
+        } : { outcome: result.type }),
+        registrationCounts: registrations.mock.results.map(result => (
+          result.type === 'return' ? result.value.length : result.type
+        )),
+        currentRegistrations: current.mock.results.map(result => (
+          result.type === 'return' ? result.value : result.type
+        )),
+        generationConsumerAvailable: generations.mock.calls.map(([input]) => Boolean(input.consumer)),
+        directReconciliations: direct.mock.calls.map(([input]) => ({
+          bindings: input.target.activeBindings.length,
+          signalAborted: input.signal?.aborted ?? false,
+          boundary: input.resolveCredentialBoundary('openai-codex', 'direct').status,
+        })),
+      },
+      coordinatorAvailability: refresh.mock.results.map(result => (
+        result.type === 'return' ? result.value.coordinator !== null : result.type
+      )),
+    })}`;
+}
+
 function createDeferred<T>(): {
   promise: Promise<T>;
   resolve: (value: T) => void;
@@ -599,7 +652,8 @@ vi.mock('@/persistence', async (importOriginal) => {
   };
 });
 
-vi.mock('@/settings/accountSettings/bootstrapAccountSettingsContext', () => ({
+vi.mock('@/settings/accountSettings/bootstrapAccountSettingsContext', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/settings/accountSettings/bootstrapAccountSettingsContext')>(),
   bootstrapAccountSettingsContext: harness.bootstrapAccountSettingsContext,
 }));
 
@@ -713,10 +767,6 @@ vi.mock('@/integrations/tmux', () => ({
   selectPreferredTmuxSessionName: vi.fn(),
   TmuxUtilities: {},
   isTmuxAvailable: vi.fn(() => false),
-}));
-
-vi.mock('@/terminal/runtime/terminalConfig', () => ({
-  resolveTerminalRequestFromSpawnOptions: vi.fn(() => ({ requested: null })),
 }));
 
 vi.mock('@/terminal/runtime/envVarSanitization', () => ({
@@ -3835,6 +3885,7 @@ describe('startDaemon automation wiring (integration)', () => {
     harness.setAutoShutdownAfterAutomationStart(false);
     const credentialRevisionA = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
     const credentialRevisionB = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
+    const diagnostics = await diagnoseLateDirectProfileRegistration(credentialRevisionB);
     try {
       const { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } = await import(
         './connectedServices/connectedServiceChildEnvironment'
@@ -3903,7 +3954,7 @@ describe('startDaemon automation wiring (integration)', () => {
       runtimeRegistry!.registerTarget(registration);
       await harness.connectedServicesProjectionChangeListeners[0]?.({ ...projection, source: 'flush-reregistration' });
 
-      expect(applySpy).toHaveBeenCalledOnce();
+      expect(applySpy, diagnostics()).toHaveBeenCalledOnce();
       expect(applySpy).toHaveBeenCalledWith({
         serviceId: 'openai-codex',
         profileId: 'direct',
@@ -3927,6 +3978,7 @@ describe('startDaemon automation wiring (integration)', () => {
     harness.setAutoShutdownAfterAutomationStart(false);
     const credentialRevisionA = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
     const credentialRevisionB = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
+    const diagnostics = await diagnoseLateDirectProfileRegistration(credentialRevisionB);
     const latePid = 7413;
     const lateSessionId = 'late-direct-retry-target';
     let daemonTrackedSessionsByPid: Map<number, TrackedSession> | null = null;
@@ -4015,12 +4067,13 @@ describe('startDaemon automation wiring (integration)', () => {
           }]),
         },
       });
-      await waitForCondition(() => applySpy.mock.calls.length === 1, 'Expected failed registration reconciliation');
+      await waitForCondition(() => applySpy.mock.calls.length === 1, 'Expected failed registration reconciliation')
+        .catch((cause: unknown) => { throw new Error(diagnostics(), { cause }); });
 
       await harness.connectedServicesProjectionChangeListeners[0]?.({ ...projection, source: 'identical-retry' });
       await harness.connectedServicesProjectionChangeListeners[0]?.({ ...projection, source: 'identical-deduped' });
 
-      expect(applySpy).toHaveBeenCalledTimes(2);
+      expect(applySpy, diagnostics()).toHaveBeenCalledTimes(2);
       expect(applySpy).toHaveBeenLastCalledWith({
         serviceId: 'openai-codex',
         profileId: 'direct',

@@ -514,6 +514,11 @@ async function loadFonts() {
             'Inter-Italic': require('@/assets/fonts/Inter-Italic.ttf'),
             'Inter-SemiBold': require('@/assets/fonts/Inter-SemiBold.ttf'),
 
+            // DM Sans family (chat font option)
+            'DMSans-Regular': require('@/assets/fonts/DMSans-Regular.ttf'),
+            'DMSans-Italic': require('@/assets/fonts/DMSans-Italic.ttf'),
+            'DMSans-SemiBold': require('@/assets/fonts/DMSans-SemiBold.ttf'),
+
             // IBM Plex Mono family
             'IBMPlexMono-Regular': require('@/assets/fonts/IBMPlexMono-Regular.ttf'),
             'IBMPlexMono-Italic': require('@/assets/fonts/IBMPlexMono-Italic.ttf'),
@@ -746,7 +751,9 @@ function AppBoot(props: {
     );
     if (tracking) {
         providers = (
-            <PostHogProvider client={tracking}>
+            // autocapture off: its default navigation tracker sends a second, unsanitized $screen
+            // for every route change; useTrackScreens is the one screen producer.
+            <PostHogProvider client={tracking} autocapture={false}>
                 <SettingsAnalyticsRuntime />
                 {providers}
             </PostHogProvider>

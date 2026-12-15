@@ -25,7 +25,7 @@ import type { StreamedTranscriptWriterSession } from '@/api/session/streamedTran
 
 export type DeferredApiSessionTarget = Readonly<{
   sessionTurnLifecycle?: SessionClientPort['sessionTurnLifecycle'];
-  subscribeToSessionConnectionState?: StreamedTranscriptWriterSession['subscribeToSessionConnectionState'];
+  subscribeToTranscriptReplayReady?: StreamedTranscriptWriterSession['subscribeToTranscriptReplayReady'];
   sessionId: string;
   rpcHandlerManager: RpcHandlerManagerLike;
   setSessionRuntimeControls?: (controls: SessionRuntimeControls | null) => void;
@@ -53,7 +53,7 @@ export type DeferredApiSessionTarget = Readonly<{
     body: unknown,
     opts: { localId: string; meta?: Record<string, unknown>; provenance?: SessionTranscriptObservationProvenanceV1 },
   ) => Promise<void>;
-  sendCodexMessage: (body: unknown) => void;
+  sendCodexMessage: (body: unknown, opts?: { meta?: Record<string, unknown> }) => void;
   sendCodexMessageCommitted?: (body: unknown, opts: { localId: string }) => Promise<unknown>;
   sendUserTextMessage: (text: string, opts?: { localId?: string; meta?: Record<string, unknown> }) => void;
   sendUserTextMessageCommitted?: (
@@ -70,6 +70,8 @@ export type DeferredApiSessionTarget = Readonly<{
   updateAgentState: (updater: (state: AgentState) => AgentState, options?: AgentStateWriteOptions) => void | Promise<void>;
   updateAgentStateRequestSettlement: (updater: (state: AgentState) => AgentState) => Promise<void>;
   getRuntimeActivitySnapshotPublisher?: () => SessionRuntimeActivitySnapshotPublisher | null;
+  readRuntimeActivitySnapshotTail?: SessionClientPort['readRuntimeActivitySnapshotTail'];
+  waitForRuntimeActivitySnapshotTailChange?: SessionClientPort['waitForRuntimeActivitySnapshotTailChange'];
   keepAlive: (thinking: boolean, mode: 'local' | 'remote') => void;
   getMetadataSnapshot: () => Metadata | null;
   getAgentStateSnapshot?: () => AgentState | null;
@@ -251,13 +253,13 @@ export class DeferredApiSessionClient {
     return this.target?.hasPendingProviderInputAcceptance?.(localId) ?? false;
   }
 
-  subscribeToSessionConnectionState(
-    listener: Parameters<NonNullable<StreamedTranscriptWriterSession['subscribeToSessionConnectionState']>>[0],
+  subscribeToTranscriptReplayReady(
+    listener: Parameters<NonNullable<StreamedTranscriptWriterSession['subscribeToTranscriptReplayReady']>>[0],
   ): () => void {
     if (this.cancelled) return () => {};
     let disposeTarget: (() => void) | undefined;
     const bind = (target: DeferredApiSessionTarget) => {
-      disposeTarget = target.subscribeToSessionConnectionState?.(listener);
+      disposeTarget = target.subscribeToTranscriptReplayReady?.(listener);
     };
     if (this.target) bind(this.target);
     else this.pendingSessionBindings.add(bind);
@@ -354,17 +356,17 @@ export class DeferredApiSessionClient {
     );
   }
 
-  sendCodexMessage(_body: unknown): void {
+  sendCodexMessage(_body: unknown, _opts?: { meta?: Record<string, unknown> }): void {
     const target = this.target;
     if (target && !this.flushInFlight) {
-      target.sendCodexMessage(_body);
+      target.sendCodexMessage(_body, _opts);
       return;
     }
 
     if (this.cancelled) {
       return;
     }
-    this.pushBufferedCall((t) => t.sendCodexMessage(_body), { hint: 'sendCodexMessage' });
+    this.pushBufferedCall((t) => t.sendCodexMessage(_body, _opts), { hint: 'sendCodexMessage' });
   }
 
   sendCodexMessageCommitted(_body: unknown, _opts: { localId: string }): Promise<unknown> {
@@ -650,6 +652,18 @@ export class DeferredApiSessionClient {
 
   getRuntimeActivitySnapshotPublisher(): SessionRuntimeActivitySnapshotPublisher | null {
     return this.target?.getRuntimeActivitySnapshotPublisher?.() ?? null;
+  }
+
+  readRuntimeActivitySnapshotTail(): ReturnType<NonNullable<SessionClientPort['readRuntimeActivitySnapshotTail']>> {
+    if (this.cancelled) return undefined;
+    return this.target?.readRuntimeActivitySnapshotTail?.();
+  }
+
+  async waitForRuntimeActivitySnapshotTailChange(sequence: number, signal?: AbortSignal): Promise<boolean> {
+    return await this.withAttachedTarget(
+      (target) => target.waitForRuntimeActivitySnapshotTailChange?.(sequence, signal) ?? false,
+      false,
+    );
   }
 
   wakePendingMaterialization(): void {

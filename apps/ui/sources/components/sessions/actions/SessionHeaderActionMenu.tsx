@@ -1,3 +1,5 @@
+import { showExportSheet } from '@/components/sessions/export/ExportSheet';
+import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
 import * as React from 'react';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { Pressable, View } from 'react-native';
@@ -59,6 +61,7 @@ import {
 import { setSessionAppearanceForServer } from '@/sync/ops/sessionOrganization';
 import type { SessionWorkspacePresentationMetadata } from '@/sync/domains/session/listing/sessionWorkspacePresentation';
 import { createSessionActionDropdownItem } from '@/components/sessions/actions/sessionActionPresentation';
+import { promptToRenameSession } from '@/components/sessions/actions/promptToRenameSession';
 import {
   resolveAttentionStandingFromSessionActionId,
   resolveManualReadStateFromSessionActionId,
@@ -76,7 +79,7 @@ import {
   SESSION_ACTION_UNARCHIVE_ID,
   SESSION_ACTION_UNPIN_ID,
 } from '@/components/sessions/actions/sessionActionIds';
-import { buildSessionMetadataStabilitySignature } from '@/sync/domains/session/metadata/sessionMetadataStability';
+import { areSessionMetadataStabilityEqual } from '@/sync/domains/session/metadata/sessionMetadataStability';
 import { getSessionName, getSessionStatus } from '@/utils/sessions/sessionUtils';
 import { nowServerMs } from '@/sync/runtime/time';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
@@ -172,8 +175,7 @@ function areSessionActionMenuMetadataSemanticallyEqual(
   prev: Session['metadata'],
   next: Session['metadata'],
 ): boolean {
-  if (prev === next) return true;
-  return buildSessionMetadataStabilitySignature(prev) === buildSessionMetadataStabilitySignature(next);
+  return areSessionMetadataStabilityEqual(prev, next);
 }
 
 function didSessionHeaderActionMenuPropsChange(
@@ -216,10 +218,12 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
     scopeKind: 'spawn',
     serverId: sessionServerId,
   });
-  const readStateSignature = storage((state) =>
-    buildSessionHeaderReadStateSignature(state, props.sessionId),
-  );
   const [open, setOpen] = React.useState(false);
+  // Read state only shapes the menu items, which show only while the menu is open. A closed menu
+  // must not subscribe to it: its message counters change on every stream delta.
+  const readStateSignature = storage((state) =>
+    open ? buildSessionHeaderReadStateSignature(state, props.sessionId) : null,
+  );
   const session = React.useMemo(
     () => open ? readCurrentSessionForOpenMenu(props.sessionId, props.session) : props.session,
     [open, props.session, props.sessionId],
@@ -365,6 +369,9 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
     }
 
     out.push(...actionItems);
+    if (getSessionStorageKind(session) === 'persisted') {
+      out.push({ id: 'header.exportTranscript', title: t('transcriptExport.session') });
+    }
     out.push({ id: 'header.reportIssue', title: t('bugReports.reportSession') });
     if (open && !existingActionIds.has(SESSION_COPY_MENU_ITEM_ID)) {
       out.push(createSessionCopyMenuItem({
@@ -425,6 +432,10 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
         }
         setOpen(false);
         if (props.onSelectExtraItem?.(actionId) === true) return;
+        if (actionId === 'header.exportTranscript') {
+          showExportSheet({ sessionId: props.sessionId, initialScope: 'session' });
+          return;
+        }
         if (actionId === 'header.reportIssue') {
           fireAndForget((async () => {
             const serverId = sessionServerId ?? '';
@@ -509,31 +520,9 @@ function SessionHeaderActionMenuInner(props: SessionHeaderActionMenuProps) {
           return;
         }
         if (actionId === SESSION_ACTION_RENAME_ID) {
-          fireAndForget((async () => {
-            const title = await Modal.prompt(
-              t('sessionInfo.renameSession'),
-              t('sessionInfo.renameSessionSubtitle'),
-              {
-                defaultValue: getSessionName(session),
-                placeholder: t('sessionInfo.renameSessionPlaceholder'),
-                confirmText: t('common.save'),
-                cancelText: t('common.cancel'),
-              },
-            );
-            if (!title?.trim()) return;
-            try {
-              await executeSessionAction({
-                actionId: SESSION_ACTION_RENAME_ID,
-                target: sessionActionTarget,
-                input: { title },
-              });
-            } catch (error) {
-              Modal.alert(
-                t('common.error'),
-                error instanceof Error ? error.message : t('sessionInfo.failedToRenameSession'),
-              );
-            }
-          })(), { tag: 'SessionHeaderActionMenu.execute.sessionRename' });
+          fireAndForget(promptToRenameSession(sessionActionTarget, getSessionName(session)), {
+            tag: 'SessionHeaderActionMenu.execute.sessionRename',
+          });
           return;
         }
         if (actionId === SESSION_ACTION_RESUME_ID) {

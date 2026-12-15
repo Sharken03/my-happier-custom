@@ -72,9 +72,10 @@ index 16137fa..0eb4004 100644
          if (permissiveAutolinksField) {
            md4cFlags.permissiveAutolinks = env->GetBooleanField(flags, permissiveAutolinksField) == JNI_TRUE;
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
+index 0abbba9..da6385a 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/MeasurementStore.kt
-@@ -4,7 +4,7 @@
+@@ -4,7 +4,7 @@ import android.content.Context
  import android.graphics.Typeface
  import android.graphics.text.LineBreaker
  import android.os.Build
@@ -83,15 +84,15 @@ diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/c
  import android.text.StaticLayout
  import android.text.TextPaint
  import android.util.Log
-@@ -245,6 +245,7 @@
+@@ -245,6 +245,7 @@ object MeasurementStore {
        Md4cFlags(
          underline = props.getMapOrNull("md4cFlags").getBooleanOrDefault("underline", false),
          latexMath = FeatureFlags.IS_MATH_ENABLED && props.getMapOrNull("md4cFlags").getBooleanOrDefault("latexMath", true),
 +        texMathBackslashDelimiters = FeatureFlags.IS_MATH_ENABLED && props.getMapOrNull("md4cFlags").getBooleanOrDefault("texMathBackslashDelimiters", false),
        )
-
+ 
      val fontSize = getInitialFontSize(styleMap, context, allowFontScaling, fontScale, maxFontSizeMultiplier)
-@@ -295,6 +296,7 @@
+@@ -295,6 +296,7 @@ object MeasurementStore {
        Md4cFlags(
          underline = props.getMapOrNull("md4cFlags").getBooleanOrDefault("underline", false),
          latexMath = FeatureFlags.IS_MATH_ENABLED && props.getMapOrNull("md4cFlags").getBooleanOrDefault("latexMath", true),
@@ -99,14 +100,14 @@ diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/c
        )
      val allowTrailingMargin = props.getBooleanOrDefault("allowTrailingMargin", false)
      val propsHash = computePropsHash(props, allowFontScaling, fontScale, maxFontSizeMultiplier)
-@@ -418,7 +420,7 @@
+@@ -418,7 +420,7 @@ object MeasurementStore {
      md4cFlags: Md4cFlags,
      allowFontScaling: Boolean,
      maxFontSizeMultiplier: Float,
 -  ): SpannableString? {
 +  ): Spannable? {
      if (styleMap == null) return null
-
+ 
      return try {
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/parser/Parser.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/parser/Parser.kt
 index 08b031d..d817f1b 100644
@@ -120,6 +121,44 @@ index 08b031d..d817f1b 100644
    val permissiveAutolinks: Boolean = true,
  ) {
    companion object {
+diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
+index d638126..eeb9a32 100644
+--- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
++++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
+@@ -1,12 +1,13 @@
+ package com.swmansion.enriched.markdown.renderer
+ 
+ import android.content.Context
+-import android.text.SpannableString
++import android.text.Spannable
+ import android.text.SpannableStringBuilder
+ import com.swmansion.enriched.markdown.parser.MarkdownASTNode
+ import com.swmansion.enriched.markdown.spans.ImageSpan
+ import com.swmansion.enriched.markdown.spans.MarginBottomSpan
+ import com.swmansion.enriched.markdown.styles.StyleConfig
++import com.swmansion.enriched.markdown.utils.text.MarkdownSpannableFactory
+ 
+ class Renderer {
+   private var cachedFactory: RendererFactory? = null
+@@ -35,7 +36,7 @@ class Renderer {
+     document: MarkdownASTNode,
+     onLinkPress: ((String) -> Unit)? = null,
+     onLinkLongPress: ((String) -> Unit)? = null,
+-  ): SpannableString {
++  ): Spannable {
+     val factory =
+       requireNotNull(cachedFactory) {
+         "Renderer must be configured with a style before calling renderDocument."
+@@ -52,7 +53,8 @@ class Renderer {
+     // Remove trailing margin from last block element
+     removeTrailingMargin(builder)
+ 
+-    return SpannableString(builder)
++    // Hand off this render's fresh buffer without flattening its span index.
++    return MarkdownSpannableFactory.newSpannable(builder)
+   }
+ 
+   /** Removes trailing newlines and captures the margin of the final element. */
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/MarkdownViewManagerUtils.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/MarkdownViewManagerUtils.kt
 index 9f3152d..38fd365 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/MarkdownViewManagerUtils.kt
@@ -132,6 +171,67 @@ index 9f3152d..38fd365 100644
    )
  
  fun parseContextMenuItems(value: ReadableArray?): List<String> =
+diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/RenderedSegment.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/RenderedSegment.kt
+index 0120d3f..fa822e0 100644
+--- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/RenderedSegment.kt
++++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/RenderedSegment.kt
+@@ -1,7 +1,7 @@
+ package com.swmansion.enriched.markdown.utils.common
+ 
+ import android.content.Context
+-import android.text.SpannableString
++import android.text.Spannable
+ import com.swmansion.enriched.markdown.parser.MarkdownASTNode
+ import com.swmansion.enriched.markdown.renderer.Renderer
+ import com.swmansion.enriched.markdown.spans.ImageSpan
+@@ -9,7 +9,7 @@ import com.swmansion.enriched.markdown.styles.StyleConfig
+ 
+ sealed interface RenderedSegment {
+   data class Text(
+-    val styledText: SpannableString,
++    val styledText: Spannable,
+     val imageSpans: List<ImageSpan>,
+     val needsJustify: Boolean,
+     val lastElementMarginBottom: Float,
+diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/MarkdownSpannableFactory.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/MarkdownSpannableFactory.kt
+new file mode 100644
+index 0000000..e722e8c
+--- /dev/null
++++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/MarkdownSpannableFactory.kt
+@@ -0,0 +1,33 @@
++package com.swmansion.enriched.markdown.utils.text
++
++import android.text.GetChars
++import android.text.Spannable
++import android.text.SpannableString
++import android.text.SpannableStringBuilder
++
++/**
++ * Keeps the renderer's span index through measurement and TextView adoption.
++ * Each render owns a fresh buffer; callers must not edit its characters after handing it off.
++ */
++object MarkdownSpannableFactory : Spannable.Factory() {
++  override fun newSpannable(source: CharSequence): Spannable =
++    when (source) {
++      is SpannableStringBuilder -> InsertionOrderedSpannable(source)
++      is Spannable -> source
++      else -> SpannableString(source)
++    }
++}
++
++/**
++ * Layout special-cases bare builders and queries paragraph spans in position order.
++ * Hide that type to preserve priority/insertion order for nested list margins while
++ * delegating span queries to the builder's index (as in upstream v1.1.1).
++ */
++private class InsertionOrderedSpannable(
++  private val buffer: SpannableStringBuilder,
++) : Spannable by buffer,
++  GetChars {
++  override fun getChars(start: Int, end: Int, dest: CharArray, destoff: Int) = buffer.getChars(start, end, dest, destoff)
++
++  override fun toString(): String = buffer.toString()
++}
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/TailFadeInAnimator.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/TailFadeInAnimator.kt
 index 9feea24..7c5d540 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/TailFadeInAnimator.kt
@@ -294,8 +394,106 @@ index 9feea24..7c5d540 100644
    }
  
    companion object {
+diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/extensions/SpannableExtensions.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/extensions/SpannableExtensions.kt
+index bcf8738..7eca1ce 100644
+--- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/extensions/SpannableExtensions.kt
++++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/extensions/SpannableExtensions.kt
+@@ -1,7 +1,7 @@
+ package com.swmansion.enriched.markdown.utils.text.extensions
+ 
+ import android.content.Context
+-import android.text.SpannableString
++import android.text.Spannable
+ import android.text.SpannableStringBuilder
+ import android.util.Log
+ import com.swmansion.enriched.markdown.spans.MathMeasureRequest
+@@ -15,7 +15,7 @@ fun SpannableStringBuilder.isInlineImage(): Boolean {
+ }
+ 
+ /** Swaps MathInlineSpans for MathInlinePlaceholderSpans safe for background-thread measurement. */
+-fun SpannableString.replaceMathSpansWithPlaceholders(context: Context) {
++fun Spannable.replaceMathSpansWithPlaceholders(context: Context) {
+   if (!FeatureFlags.IS_MATH_ENABLED) return
+ 
+   try {
+diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/TextViewSetup.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/TextViewSetup.kt
+index 1feab30..86782bd 100644
+--- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/TextViewSetup.kt
++++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/TextViewSetup.kt
+@@ -6,10 +6,24 @@ import android.view.textclassifier.TextClassifier
+ import androidx.appcompat.widget.AppCompatTextView
+ import androidx.core.view.ViewCompat
+ import com.swmansion.enriched.markdown.accessibility.AccessibleMarkdownTextView
++import com.swmansion.enriched.markdown.utils.text.MarkdownSpannableFactory
+ 
+ fun AccessibleMarkdownTextView.setupAsMarkdownTextView() {
+   setBackgroundColor(Color.TRANSPARENT)
++  setSpannableFactory(MarkdownSpannableFactory)
+   includeFontPadding = false
++  // 8T FIX: the Fabric measurement builds its StaticLayout with BREAK_STRATEGY_HIGH_QUALITY and no
++  // hyphenation. Keep the painted view on the exact same settings, otherwise a long paragraph can
++  // wrap into one more line than the measurement counted and the last line gets clipped.
++  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
++    breakStrategy = android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY
++    hyphenationFrequency = android.text.Layout.HYPHENATION_FREQUENCY_NONE
++  }
++  // 8T FIX: from targetSdk 35 a TextView breaks lines by glyph bounds, so italic text wraps
++  // earlier than the StaticLayout measurement (which uses advances). Use advances here too.
++  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
++    setUseBoundsForWidth(false)
++  }
+   movementMethod = LinkLongPressMovementMethod.createInstance()
+   setTextIsSelectable(true)
+   customSelectionActionModeCallback = createSelectionActionModeCallback(this)
+diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/TableContainerView.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/TableContainerView.kt
+index a9c6f6d..b00e5ed 100644
+--- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/TableContainerView.kt
++++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/TableContainerView.kt
+@@ -9,7 +9,7 @@ import android.graphics.Path
+ import android.graphics.RectF
+ import android.graphics.Typeface
+ import android.text.Layout
+-import android.text.SpannableString
++import android.text.Spannable
+ import android.text.StaticLayout
+ import android.text.TextPaint
+ import android.text.style.AlignmentSpan
+@@ -25,6 +25,7 @@ import com.swmansion.enriched.markdown.styles.StyleConfig
+ import com.swmansion.enriched.markdown.styles.TableStyle
+ import com.swmansion.enriched.markdown.utils.common.layout.isLayoutRTL
+ import com.swmansion.enriched.markdown.utils.common.serialization.MarkdownASTSerializer
++import com.swmansion.enriched.markdown.utils.text.MarkdownSpannableFactory
+ import com.swmansion.enriched.markdown.utils.text.conversion.HTMLGenerator
+ import com.swmansion.enriched.markdown.utils.text.extensions.replaceMathSpansWithPlaceholders
+ import com.swmansion.enriched.markdown.utils.text.view.LinkLongPressMovementMethod
+@@ -105,7 +106,7 @@ class TableContainerView(
+     node: MarkdownASTNode,
+     isHeader: Boolean,
+     alignment: Layout.Alignment,
+-  ): SpannableString {
++  ): Spannable {
+     val root = MarkdownASTNode(NodeType.Document, children = listOf(MarkdownASTNode(NodeType.Paragraph, children = node.children)))
+     val cellParagraphStyle = styleConfig.tableCellParagraphStyle(tableStyle, isHeader)
+     return styleConfig
+@@ -457,6 +458,7 @@ class TableContainerView(
+     context: Context,
+   ) : androidx.appcompat.widget.AppCompatTextView(context) {
+     init {
++      setSpannableFactory(MarkdownSpannableFactory)
+       setPadding(0, 0, 0, 0)
+       includeFontPadding = false
+       movementMethod = LinkLongPressMovementMethod.createInstance()
+@@ -466,7 +468,7 @@ class TableContainerView(
+   }
+ 
+   private data class TableCellData(
+-    val attributedText: SpannableString,
++    val attributedText: Spannable,
+     val plainText: String,
+     val markdownText: String,
+     val isHeader: Boolean,
 diff --git a/node_modules/react-native-enriched-markdown/cpp/md4c/md4c.c b/node_modules/react-native-enriched-markdown/cpp/md4c/md4c.c
-index 76a66d2..197ec38 100644
+index 76a66d2..fde9fc9 100644
 --- a/node_modules/react-native-enriched-markdown/cpp/md4c/md4c.c
 +++ b/node_modules/react-native-enriched-markdown/cpp/md4c/md4c.c
 @@ -201,7 +201,7 @@ struct MD_CTX_tag {
@@ -414,7 +612,41 @@ index 76a66d2..197ec38 100644
  static void
  md_analyze_pipe(MD_CTX* ctx, int mark_index)
  {
-@@ -4128,6 +4207,7 @@ md_analyze_marks(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines,
+@@ -3998,10 +4077,11 @@ md_analyze_permissive_autolink(MD_CTX* ctx, int mark_index)
+         return;
+ 
+     for(i = 0; i < SIZEOF_ARRAY(URL_MAP); i++) {
++        int is_host = (URL_MAP[i].start_char == _T('\0'));
+         int n_components = 0;
+         int n_open_brackets = 0;
+ 
+-        if(URL_MAP[i].start_char != _T('\0')) {
++        if(!is_host) {
+             if(end >= line_end  ||  CH(end) != URL_MAP[i].start_char)
+                 continue;
+             if(URL_MAP[i].min_components > 0  &&  (end+1 >= line_end  ||  !ISALNUM(end+1)))
+@@ -4042,11 +4122,19 @@ md_analyze_permissive_autolink(MD_CTX* ctx, int mark_index)
+                 CH(end) == URL_MAP[i].optional_end_char)
+             end++;
+ 
+-        if(n_components < URL_MAP[i].min_components  ||  n_open_brackets != 0)
++        /* An explicit scheme also permits a single-component development host. */
++        if(n_components < (is_host && opener->ch == ':' ? 1 : URL_MAP[i].min_components)  ||  n_open_brackets != 0)
+             return;
+ 
+         if(opener->ch == '@')   /* E-mail autolinks wants only the host. */
+             break;
++
++        /* An optional numeric port belongs between the host and the path. */
++        if(is_host  &&  end+1 < line_end  &&  CH(end) == _T(':')  &&  ISDIGIT(end+1)) {
++            end += 2;
++            while(end < line_end  &&  ISDIGIT(end))
++                end++;
++        }
+     }
+ 
+     /* Verify there's line boundary, whitespace, allowed punctuation or
+@@ -4128,6 +4216,7 @@ md_analyze_marks(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines,
              case '*':   md_analyze_emph(ctx, i); break;
              case '~':   md_analyze_tilde(ctx, i); break;
              case '$':   md_analyze_dollar(ctx, i); break;
@@ -422,7 +654,7 @@ index 76a66d2..197ec38 100644
              case '.':   /* Pass through. */
              case ':':   /* Pass through. */
              case '@':   md_analyze_permissive_autolink(ctx, i); break;
-@@ -4208,6 +4288,10 @@ md_analyze_link_contents(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines,
+@@ -4208,6 +4297,10 @@ md_analyze_link_contents(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines,
          md_analyze_marks(ctx, lines, n_lines, mark_beg, mark_end, _T("@:."), MD_ANALYZE_NOSKIP_EMPH);
      }
  
@@ -433,7 +665,7 @@ index 76a66d2..197ec38 100644
      for(i = 0; i < (int) SIZEOF_ARRAY(ctx->opener_stacks); i++)
          ctx->opener_stacks[i].top = -1;
  }
-@@ -4297,11 +4381,24 @@ md_process_inlines(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines)
+@@ -4297,11 +4390,24 @@ md_process_inlines(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines)
          /* If reached the mark, process it and move to next one. */
          if(off >= mark->beg) {
              switch(mark->ch) {
@@ -461,7 +693,7 @@ index 76a66d2..197ec38 100644
                      break;
  
                  case ' ':       /* Non-trivial space. */
-@@ -4511,8 +4608,8 @@ md_process_inlines(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines)
+@@ -4511,8 +4617,8 @@ md_process_inlines(MD_CTX* ctx, const MD_LINE* lines, MD_SIZE n_lines)
  
              if(text_type == MD_TEXT_CODE || text_type == MD_TEXT_LATEXMATH) {
                  MD_ASSERT(prev_mark != NULL);
@@ -572,7 +804,7 @@ diff --git a/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdown.mm
 index 9227b78..5b19c1b 100644
 --- a/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdown.mm
 +++ b/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdown.mm
-@@ -637,6 +637,10 @@ - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &
+@@ -637,6 +637,10 @@ using namespace facebook::react;
      _md4cFlags.latexMath = newViewProps.md4cFlags.latexMath;
      md4cFlagsChanged = YES;
    }
@@ -587,7 +819,7 @@ diff --git a/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdownTex
 index 239e435..d74e7a3 100644
 --- a/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdownText.mm
 +++ b/node_modules/react-native-enriched-markdown/ios/EnrichedMarkdownText.mm
-@@ -444,6 +444,10 @@ - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &
+@@ -444,6 +444,10 @@ using namespace facebook::react;
      _md4cFlags.latexMath = newViewProps.md4cFlags.latexMath;
      md4cFlagsChanged = YES;
    }
@@ -712,7 +944,7 @@ diff --git a/node_modules/react-native-enriched-markdown/ios/parser/ENRMMarkdown
 index 558f29f..4b1d822 100644
 --- a/node_modules/react-native-enriched-markdown/ios/parser/ENRMMarkdownParser.mm
 +++ b/node_modules/react-native-enriched-markdown/ios/parser/ENRMMarkdownParser.mm
-@@ -10,6 +10,7 @@ - (instancetype)init
+@@ -10,6 +10,7 @@ extern MarkdownASTNode *parseMarkdownWithCppParser(NSString *markdown, ENRMMd4cF
    if (self = [super init]) {
      _underline = NO;
      _latexMath = YES;
@@ -720,7 +952,7 @@ index 558f29f..4b1d822 100644
    }
    return self;
  }
-@@ -24,6 +25,7 @@ - (id)copyWithZone:(NSZone *)zone
+@@ -24,6 +25,7 @@ extern MarkdownASTNode *parseMarkdownWithCppParser(NSString *markdown, ENRMMd4cF
    ENRMMd4cFlags *copy = [[ENRMMd4cFlags allocWithZone:zone] init];
    copy.underline = self.underline;
    copy.latexMath = self.latexMath;
@@ -732,7 +964,7 @@ diff --git a/node_modules/react-native-enriched-markdown/ios/parser/MarkdownPars
 index 0a3a40c..b32a4c4 100644
 --- a/node_modules/react-native-enriched-markdown/ios/parser/MarkdownParserBridge.mm
 +++ b/node_modules/react-native-enriched-markdown/ios/parser/MarkdownParserBridge.mm
-@@ -140,6 +140,7 @@
+@@ -140,6 +140,7 @@ MarkdownASTNode *parseMarkdownWithCppParser(NSString *markdown, ENRMMd4cFlags *f
    Markdown::Md4cFlags cppFlags;
    cppFlags.underline = flags.underline;
    cppFlags.latexMath = flags.latexMath;
@@ -740,11 +972,230 @@ index 0a3a40c..b32a4c4 100644
  
    Markdown::MD4CParser parser;
    auto cppAST = parser.parse(cppMarkdown, cppFlags);
+diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/BlockquoteRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/BlockquoteRenderer.m
+index 7f2823a..5b22255 100644
+--- a/node_modules/react-native-enriched-markdown/ios/renderer/BlockquoteRenderer.m
++++ b/node_modules/react-native-enriched-markdown/ios/renderer/BlockquoteRenderer.m
+@@ -10,7 +10,7 @@ static NSString *const kNestedInfoDepthKey = @"depth";
+ static NSString *const kNestedInfoRangeKey = @"range";
+ 
+ @implementation BlockquoteRenderer {
+-  RendererFactory *_rendererFactory;
++  __weak RendererFactory *_rendererFactory;
+   StyleConfig *_config;
+ }
+ 
+diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/CodeBlockRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/CodeBlockRenderer.m
+index 546a883..a9ee44d 100644
+--- a/node_modules/react-native-enriched-markdown/ios/renderer/CodeBlockRenderer.m
++++ b/node_modules/react-native-enriched-markdown/ios/renderer/CodeBlockRenderer.m
+@@ -8,7 +8,7 @@
+ #import "StyleConfig.h"
+ 
+ @implementation CodeBlockRenderer {
+-  RendererFactory *_rendererFactory;
++  __weak RendererFactory *_rendererFactory;
+   StyleConfig *_config;
+ }
+ 
+diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/CodeRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/CodeRenderer.m
+index e52a35c..5acb9ee 100644
+--- a/node_modules/react-native-enriched-markdown/ios/renderer/CodeRenderer.m
++++ b/node_modules/react-native-enriched-markdown/ios/renderer/CodeRenderer.m
+@@ -9,7 +9,7 @@
+ #import <React/RCTFont.h>
+ 
+ @implementation CodeRenderer {
+-  RendererFactory *_rendererFactory;
++  __weak RendererFactory *_rendererFactory;
+   StyleConfig *_config;
+ }
+ 
+diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/ENRMImageRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/ENRMImageRenderer.m
+index ec06911..0484d9c 100644
+--- a/node_modules/react-native-enriched-markdown/ios/renderer/ENRMImageRenderer.m
++++ b/node_modules/react-native-enriched-markdown/ios/renderer/ENRMImageRenderer.m
+@@ -9,14 +9,12 @@ static const unichar kLineBreak = '\n';
+ static const unichar kZeroWidthSpace = 0x200B;
+ 
+ @implementation ENRMImageRenderer {
+-  RendererFactory *_rendererFactory;
+   StyleConfig *_config;
+ }
+ 
+ - (instancetype)initWithRendererFactory:(id)rendererFactory config:(id)config
+ {
+   if (self = [super init]) {
+-    _rendererFactory = rendererFactory;
+     _config = (StyleConfig *)config;
+   }
+   return self;
+diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/ENRMMathInlineRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/ENRMMathInlineRenderer.m
+index 597123f..9992c20 100644
+--- a/node_modules/react-native-enriched-markdown/ios/renderer/ENRMMathInlineRenderer.m
++++ b/node_modules/react-native-enriched-markdown/ios/renderer/ENRMMathInlineRenderer.m
+@@ -10,14 +10,12 @@
+ #if ENRICHED_MARKDOWN_MATH
+ 
+ @implementation ENRMMathInlineRenderer {
+-  RendererFactory *_rendererFactory;
+   StyleConfig *_config;
+ }
+ 
+ - (instancetype)initWithRendererFactory:(id)rendererFactory config:(id)config
+ {
+   if (self = [super init]) {
+-    _rendererFactory = rendererFactory;
+     _config = (StyleConfig *)config;
+   }
+   return self;
+diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/ENRMSpoilerRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/ENRMSpoilerRenderer.m
+index f187154..71214ac 100644
+--- a/node_modules/react-native-enriched-markdown/ios/renderer/ENRMSpoilerRenderer.m
++++ b/node_modules/react-native-enriched-markdown/ios/renderer/ENRMSpoilerRenderer.m
+@@ -5,7 +5,7 @@
+ #import "RendererFactory.h"
+ 
+ @implementation ENRMSpoilerRenderer {
+-  RendererFactory *_rendererFactory;
++  __weak RendererFactory *_rendererFactory;
+ }
+ 
+ - (instancetype)initWithRendererFactory:(id)rendererFactory config:(__unused id)config
+diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/EmphasisRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/EmphasisRenderer.m
+index c6eaca6..319f466 100644
+--- a/node_modules/react-native-enriched-markdown/ios/renderer/EmphasisRenderer.m
++++ b/node_modules/react-native-enriched-markdown/ios/renderer/EmphasisRenderer.m
+@@ -7,7 +7,7 @@
+ #import <React/RCTFont.h>
+ 
+ @implementation EmphasisRenderer {
+-  RendererFactory *_rendererFactory;
++  __weak RendererFactory *_rendererFactory;
+   StyleConfig *_config;
+ }
+ 
+diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/HeadingRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/HeadingRenderer.m
+index 2639759..b84f50b 100644
+--- a/node_modules/react-native-enriched-markdown/ios/renderer/HeadingRenderer.m
++++ b/node_modules/react-native-enriched-markdown/ios/renderer/HeadingRenderer.m
+@@ -20,7 +20,7 @@ static NSString *const kHeadingTypes[] = {nil,          @"heading-1", @"heading-
+                                           @"heading-4", @"heading-5", @"heading-6"};
+ 
+ @implementation HeadingRenderer {
+-  RendererFactory *_rendererFactory;
++  __weak RendererFactory *_rendererFactory;
+   StyleConfig *_config;
+ }
+ 
+diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/LinkRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/LinkRenderer.m
+index 8c37b26..80e8346 100644
+--- a/node_modules/react-native-enriched-markdown/ios/renderer/LinkRenderer.m
++++ b/node_modules/react-native-enriched-markdown/ios/renderer/LinkRenderer.m
+@@ -6,7 +6,7 @@
+ #import <React/RCTFont.h>
+ 
+ @implementation LinkRenderer {
+-  RendererFactory *_rendererFactory;
++  __weak RendererFactory *_rendererFactory;
+   StyleConfig *_config;
+ }
+ 
+diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/ListItemRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/ListItemRenderer.m
+index 3d31558..755c070 100644
+--- a/node_modules/react-native-enriched-markdown/ios/renderer/ListItemRenderer.m
++++ b/node_modules/react-native-enriched-markdown/ios/renderer/ListItemRenderer.m
+@@ -21,7 +21,7 @@ NSString *const TaskIndexAttribute = @"TaskIndex";
+ @end
+ 
+ @implementation ListItemRenderer {
+-  RendererFactory *_rendererFactory;
++  __weak RendererFactory *_rendererFactory;
+   StyleConfig *_config;
+ }
+ 
+diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/ListRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/ListRenderer.m
+index 407606c..6927b4b 100644
+--- a/node_modules/react-native-enriched-markdown/ios/renderer/ListRenderer.m
++++ b/node_modules/react-native-enriched-markdown/ios/renderer/ListRenderer.m
+@@ -7,7 +7,7 @@
+ #import "StyleConfig.h"
+ 
+ @implementation ListRenderer {
+-  RendererFactory *_rendererFactory;
++  __weak RendererFactory *_rendererFactory;
+   StyleConfig *_config;
+   BOOL _isOrdered;
+ }
+diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/ParagraphRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/ParagraphRenderer.m
+index a5c6ad3..4e6df5b 100644
+--- a/node_modules/react-native-enriched-markdown/ios/renderer/ParagraphRenderer.m
++++ b/node_modules/react-native-enriched-markdown/ios/renderer/ParagraphRenderer.m
+@@ -6,7 +6,7 @@
+ #import "StyleConfig.h"
+ 
+ @implementation ParagraphRenderer {
+-  RendererFactory *_rendererFactory;
++  __weak RendererFactory *_rendererFactory;
+   StyleConfig *_config;
+ }
+ 
+diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/RendererFactory.m b/node_modules/react-native-enriched-markdown/ios/renderer/RendererFactory.m
+index 3a24995..4a5c506 100644
+--- a/node_modules/react-native-enriched-markdown/ios/renderer/RendererFactory.m
++++ b/node_modules/react-native-enriched-markdown/ios/renderer/RendererFactory.m
+@@ -27,6 +27,7 @@
+ 
+ @implementation RendererFactory {
+   StyleConfig *_config;
++  // AttributedRenderer owns this factory; cached renderers must not retain it.
+   NSMutableDictionary<NSNumber *, id<NodeRenderer>> *_cache;
+ }
+ 
+diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/StrikethroughRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/StrikethroughRenderer.m
+index a4b653c..804cf8c 100644
+--- a/node_modules/react-native-enriched-markdown/ios/renderer/StrikethroughRenderer.m
++++ b/node_modules/react-native-enriched-markdown/ios/renderer/StrikethroughRenderer.m
+@@ -5,7 +5,7 @@
+ #import "StyleConfig.h"
+ 
+ @implementation StrikethroughRenderer {
+-  RendererFactory *_rendererFactory;
++  __weak RendererFactory *_rendererFactory;
+   StyleConfig *_config;
+ }
+ 
+diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/StrongRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/StrongRenderer.m
+index 393b288..9f8fbb7 100644
+--- a/node_modules/react-native-enriched-markdown/ios/renderer/StrongRenderer.m
++++ b/node_modules/react-native-enriched-markdown/ios/renderer/StrongRenderer.m
+@@ -7,7 +7,7 @@
+ #import <React/RCTFont.h>
+ 
+ @implementation StrongRenderer {
+-  RendererFactory *_rendererFactory;
++  __weak RendererFactory *_rendererFactory;
+   StyleConfig *_config;
+ }
+ 
+diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/UnderlineRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/UnderlineRenderer.m
+index 7bceb53..15266dc 100644
+--- a/node_modules/react-native-enriched-markdown/ios/renderer/UnderlineRenderer.m
++++ b/node_modules/react-native-enriched-markdown/ios/renderer/UnderlineRenderer.m
+@@ -5,7 +5,7 @@
+ #import "StyleConfig.h"
+ 
+ @implementation UnderlineRenderer {
+-  RendererFactory *_rendererFactory;
++  __weak RendererFactory *_rendererFactory;
+   StyleConfig *_config;
+ }
+ 
 diff --git a/node_modules/react-native-enriched-markdown/ios/utils/ENRMTailFadeInAnimator.m b/node_modules/react-native-enriched-markdown/ios/utils/ENRMTailFadeInAnimator.m
 index e3630fb..4175787 100644
 --- a/node_modules/react-native-enriched-markdown/ios/utils/ENRMTailFadeInAnimator.m
 +++ b/node_modules/react-native-enriched-markdown/ios/utils/ENRMTailFadeInAnimator.m
-@@ -8,15 +8,24 @@
+@@ -8,15 +8,24 @@ static const NSTimeInterval kFadeDuration = 0.20;
  typedef struct {
    NSRange range;
    __unsafe_unretained RCTUIColor *color;
@@ -770,7 +1221,7 @@ index e3630fb..4175787 100644
    NSArray<RCTUIColor *> *_retainedColors;
    ENRMColorEntry *_colorEntries;
    NSUInteger _entriesCount;
-@@ -27,6 +36,7 @@ - (instancetype)initWithTextView:(ENRMPlatformTextView *)textView
+@@ -27,6 +36,7 @@ typedef struct {
    self = [super init];
    if (self) {
      _textView = textView;
@@ -778,7 +1229,7 @@ index e3630fb..4175787 100644
    }
    return self;
  }
-@@ -41,29 +51,40 @@ - (void)dealloc
+@@ -41,29 +51,40 @@ typedef struct {
  
  - (void)animateFrom:(NSUInteger)tailStart to:(NSUInteger)tailEnd
  {
@@ -831,7 +1282,7 @@ index e3630fb..4175787 100644
    [self cleanupEntries];
  #endif
  }
-@@ -71,20 +92,21 @@ - (void)animateFrom:(NSUInteger)tailStart to:(NSUInteger)tailEnd
+@@ -71,20 +92,21 @@ typedef struct {
  #if !TARGET_OS_OSX
  - (void)step:(CADisplayLink *)link
  {
@@ -861,7 +1312,7 @@ index e3630fb..4175787 100644
  {
    NSTextStorage *storage = _textView.textStorage;
    if (!storage || _entriesCount == 0)
-@@ -94,26 +116,37 @@ - (void)updateAlpha:(CGFloat)alpha
+@@ -94,26 +116,37 @@ typedef struct {
    for (NSUInteger i = 0; i < _entriesCount; i++) {
      ENRMColorEntry entry = _colorEntries[i];
      if (NSMaxRange(entry.range) <= storage.length) {
@@ -908,7 +1359,7 @@ index e3630fb..4175787 100644
  
    _entriesCount = colors.count;
    _retainedColors = [colors copy];
-@@ -122,6 +155,22 @@ - (void)snapshotColorsInRange:(NSRange)range storage:(NSTextStorage *)storage
+@@ -122,6 +155,22 @@ typedef struct {
    for (NSUInteger i = 0; i < _entriesCount; i++) {
      _colorEntries[i].color = _retainedColors[i];
      _colorEntries[i].range = [ranges[i] rangeValue];
@@ -931,7 +1382,7 @@ index e3630fb..4175787 100644
    }
  }
  
-@@ -133,9 +182,11 @@ - (void)cancel
+@@ -133,9 +182,11 @@ typedef struct {
  #endif
  
    if (_entriesCount > 0) {
@@ -980,7 +1431,7 @@ index d8308e6..98e32e6 100644
  //# sourceMappingURL=index.web.js.map
 \ No newline at end of file
 diff --git a/node_modules/react-native-enriched-markdown/lib/module/native/EnrichedMarkdownText.js b/node_modules/react-native-enriched-markdown/lib/module/native/EnrichedMarkdownText.js
-index 490b567..d25e727 100644
+index 490b567..7be17bd 100644
 --- a/node_modules/react-native-enriched-markdown/lib/module/native/EnrichedMarkdownText.js
 +++ b/node_modules/react-native-enriched-markdown/lib/module/native/EnrichedMarkdownText.js
 @@ -7,7 +7,8 @@ import { normalizeMarkdownStyle } from '../normalizeMarkdownStyle';
@@ -1004,7 +1455,7 @@ index 490b567..d25e727 100644
    const contextMenuCallbacksRef = useRef(new Map());
    useEffect(() => {
 diff --git a/node_modules/react-native-enriched-markdown/lib/module/web/EnrichedMarkdownText.js b/node_modules/react-native-enriched-markdown/lib/module/web/EnrichedMarkdownText.js
-index c6c73b0..aa651fe 100644
+index c6c73b0..9741b23 100644
 --- a/node_modules/react-native-enriched-markdown/lib/module/web/EnrichedMarkdownText.js
 +++ b/node_modules/react-native-enriched-markdown/lib/module/web/EnrichedMarkdownText.js
 @@ -1,13 +1,22 @@
@@ -1774,7 +2225,7 @@ index 1c5a293..875211f 100644
      h2: headingStyle(style, '2'),
      h3: headingStyle(style, '3'),
 diff --git a/node_modules/react-native-enriched-markdown/lib/typescript/src/EnrichedMarkdownNativeComponent.d.ts b/node_modules/react-native-enriched-markdown/lib/typescript/src/EnrichedMarkdownNativeComponent.d.ts
-index 567cc1e..fa903a4 100644
+index 567cc1e..bae278e 100644
 --- a/node_modules/react-native-enriched-markdown/lib/typescript/src/EnrichedMarkdownNativeComponent.d.ts
 +++ b/node_modules/react-native-enriched-markdown/lib/typescript/src/EnrichedMarkdownNativeComponent.d.ts
 @@ -189,6 +189,7 @@ export interface Md4cFlagsInternal {
@@ -1786,7 +2237,7 @@ index 567cc1e..fa903a4 100644
  export interface NativeProps extends ViewProps {
      /**
 diff --git a/node_modules/react-native-enriched-markdown/lib/typescript/src/EnrichedMarkdownTextNativeComponent.d.ts b/node_modules/react-native-enriched-markdown/lib/typescript/src/EnrichedMarkdownTextNativeComponent.d.ts
-index 4254d5d..8a7ca5c 100644
+index 4254d5d..f686dbf 100644
 --- a/node_modules/react-native-enriched-markdown/lib/typescript/src/EnrichedMarkdownTextNativeComponent.d.ts
 +++ b/node_modules/react-native-enriched-markdown/lib/typescript/src/EnrichedMarkdownTextNativeComponent.d.ts
 @@ -189,6 +189,7 @@ export interface Md4cFlagsInternal {
@@ -1808,7 +2259,7 @@ index 3513fc6..cc06a72 100644
  export type { MarkdownStyle, Md4cFlags } from './types/MarkdownStyle';
  export type { LinkPressEvent, LinkLongPressEvent, TaskListItemPressEvent, } from './types/events';
 diff --git a/node_modules/react-native-enriched-markdown/lib/typescript/src/styleUtils.d.ts b/node_modules/react-native-enriched-markdown/lib/typescript/src/styleUtils.d.ts
-index 7c5aece..44d8004 100644
+index 7c5aece..be08a13 100644
 --- a/node_modules/react-native-enriched-markdown/lib/typescript/src/styleUtils.d.ts
 +++ b/node_modules/react-native-enriched-markdown/lib/typescript/src/styleUtils.d.ts
 @@ -1,6 +1,6 @@
@@ -1820,6 +2271,20 @@ index 7c5aece..44d8004 100644
  export declare function mergeSubStyle<T extends Record<string, unknown>>(defaultStyle: T, userStyle?: Partial<T>): T;
  export declare function isStyleEqual(a: MarkdownStyle, b: MarkdownStyle, referenceKeys: readonly string[]): boolean;
  //# sourceMappingURL=styleUtils.d.ts.map
+\ No newline at end of file
+diff --git a/node_modules/react-native-enriched-markdown/lib/typescript/src/styleUtils.d.ts.orig b/node_modules/react-native-enriched-markdown/lib/typescript/src/styleUtils.d.ts.orig
+new file mode 100644
+index 0000000..7c5aece
+--- /dev/null
++++ b/node_modules/react-native-enriched-markdown/lib/typescript/src/styleUtils.d.ts.orig
+@@ -0,0 +1,6 @@
++import { type ColorValue } from 'react-native';
++import type { MarkdownStyle } from './types/MarkdownStyle';
++export declare const normalizeColor: (color: string | undefined) => ColorValue | undefined;
++export declare function mergeSubStyle<T extends Record<string, unknown>>(defaultStyle: T, userStyle?: Partial<T>): T;
++export declare function isStyleEqual(a: MarkdownStyle, b: MarkdownStyle, referenceKeys: readonly string[]): boolean;
++//# sourceMappingURL=styleUtils.d.ts.map
+\ No newline at end of file
 diff --git a/node_modules/react-native-enriched-markdown/lib/typescript/src/types/MarkdownStyle.d.ts b/node_modules/react-native-enriched-markdown/lib/typescript/src/types/MarkdownStyle.d.ts
 index b2c9fb9..dff4534 100644
 --- a/node_modules/react-native-enriched-markdown/lib/typescript/src/types/MarkdownStyle.d.ts
@@ -1878,7 +2343,7 @@ index 4643d20..8f43e3b 100644
  //# sourceMappingURL=parseMarkdown.d.ts.map
 \ No newline at end of file
 diff --git a/node_modules/react-native-enriched-markdown/lib/typescript/src/web/renderers/index.d.ts b/node_modules/react-native-enriched-markdown/lib/typescript/src/web/renderers/index.d.ts
-index 7881f09..42cf7f9 100644
+index 7881f09..8beb610 100644
 --- a/node_modules/react-native-enriched-markdown/lib/typescript/src/web/renderers/index.d.ts
 +++ b/node_modules/react-native-enriched-markdown/lib/typescript/src/web/renderers/index.d.ts
 @@ -1,14 +1,5 @@
@@ -1899,6 +2364,28 @@ index 7881f09..42cf7f9 100644
 +export type RenderNodeProps = Omit<RendererProps, 'renderChildren'>;
 +export declare function RenderNode({ node, style, styles, callbacks, capabilities, parentType, parentAttributes, childIndex, siblingCount, }: RenderNodeProps): ReactNode;
  //# sourceMappingURL=index.d.ts.map
+\ No newline at end of file
+diff --git a/node_modules/react-native-enriched-markdown/lib/typescript/src/web/renderers/index.d.ts.orig b/node_modules/react-native-enriched-markdown/lib/typescript/src/web/renderers/index.d.ts.orig
+new file mode 100644
+index 0000000..7881f09
+--- /dev/null
++++ b/node_modules/react-native-enriched-markdown/lib/typescript/src/web/renderers/index.d.ts.orig
+@@ -0,0 +1,14 @@
++import type { ReactNode } from 'react';
++import type { ASTNode, NodeType, RendererCallbacks, RenderCapabilities } from '../types';
++import type { MarkdownStyleInternal } from '../../types/MarkdownStyleInternal';
++import type { Styles } from '../styles';
++export interface RenderNodeProps {
++    node: ASTNode;
++    style: MarkdownStyleInternal;
++    styles: Styles;
++    callbacks: RendererCallbacks;
++    capabilities: RenderCapabilities;
++    parentType?: NodeType;
++}
++export declare function RenderNode({ node, style, styles, callbacks, capabilities, parentType, }: RenderNodeProps): ReactNode;
++//# sourceMappingURL=index.d.ts.map
+\ No newline at end of file
 diff --git a/node_modules/react-native-enriched-markdown/lib/typescript/src/web/streamingReveal.d.ts b/node_modules/react-native-enriched-markdown/lib/typescript/src/web/streamingReveal.d.ts
 new file mode 100644
 index 0000000..a2236c2
@@ -3232,350 +3719,3 @@ index 3a297c5..95da4b2 100644
    callbacks: RendererCallbacks;
    capabilities: RenderCapabilities;
    renderChildren: (node: ASTNode) => ReactNode;
-diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/BlockquoteRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/BlockquoteRenderer.m
---- a/node_modules/react-native-enriched-markdown/ios/renderer/BlockquoteRenderer.m
-+++ b/node_modules/react-native-enriched-markdown/ios/renderer/BlockquoteRenderer.m
-@@ -11,5 +11,5 @@
-
- @implementation BlockquoteRenderer {
--  RendererFactory *_rendererFactory;
-+  __weak RendererFactory *_rendererFactory;
-   StyleConfig *_config;
- }
-diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/CodeBlockRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/CodeBlockRenderer.m
---- a/node_modules/react-native-enriched-markdown/ios/renderer/CodeBlockRenderer.m
-+++ b/node_modules/react-native-enriched-markdown/ios/renderer/CodeBlockRenderer.m
-@@ -9,5 +9,5 @@
-
- @implementation CodeBlockRenderer {
--  RendererFactory *_rendererFactory;
-+  __weak RendererFactory *_rendererFactory;
-   StyleConfig *_config;
- }
-diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/CodeRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/CodeRenderer.m
---- a/node_modules/react-native-enriched-markdown/ios/renderer/CodeRenderer.m
-+++ b/node_modules/react-native-enriched-markdown/ios/renderer/CodeRenderer.m
-@@ -10,5 +10,5 @@
-
- @implementation CodeRenderer {
--  RendererFactory *_rendererFactory;
-+  __weak RendererFactory *_rendererFactory;
-   StyleConfig *_config;
- }
-diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/ENRMImageRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/ENRMImageRenderer.m
---- a/node_modules/react-native-enriched-markdown/ios/renderer/ENRMImageRenderer.m
-+++ b/node_modules/react-native-enriched-markdown/ios/renderer/ENRMImageRenderer.m
-@@ -10,5 +10,4 @@
-
- @implementation ENRMImageRenderer {
--  RendererFactory *_rendererFactory;
-   StyleConfig *_config;
- }
-@@ -17,5 +16,4 @@
- {
-   if (self = [super init]) {
--    _rendererFactory = rendererFactory;
-     _config = (StyleConfig *)config;
-   }
-diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/ENRMMathInlineRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/ENRMMathInlineRenderer.m
---- a/node_modules/react-native-enriched-markdown/ios/renderer/ENRMMathInlineRenderer.m
-+++ b/node_modules/react-native-enriched-markdown/ios/renderer/ENRMMathInlineRenderer.m
-@@ -11,5 +11,4 @@
-
- @implementation ENRMMathInlineRenderer {
--  RendererFactory *_rendererFactory;
-   StyleConfig *_config;
- }
-@@ -18,5 +17,4 @@
- {
-   if (self = [super init]) {
--    _rendererFactory = rendererFactory;
-     _config = (StyleConfig *)config;
-   }
-diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/ENRMSpoilerRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/ENRMSpoilerRenderer.m
---- a/node_modules/react-native-enriched-markdown/ios/renderer/ENRMSpoilerRenderer.m
-+++ b/node_modules/react-native-enriched-markdown/ios/renderer/ENRMSpoilerRenderer.m
-@@ -6,5 +6,5 @@
-
- @implementation ENRMSpoilerRenderer {
--  RendererFactory *_rendererFactory;
-+  __weak RendererFactory *_rendererFactory;
- }
-
-diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/EmphasisRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/EmphasisRenderer.m
---- a/node_modules/react-native-enriched-markdown/ios/renderer/EmphasisRenderer.m
-+++ b/node_modules/react-native-enriched-markdown/ios/renderer/EmphasisRenderer.m
-@@ -8,5 +8,5 @@
-
- @implementation EmphasisRenderer {
--  RendererFactory *_rendererFactory;
-+  __weak RendererFactory *_rendererFactory;
-   StyleConfig *_config;
- }
-diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/HeadingRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/HeadingRenderer.m
---- a/node_modules/react-native-enriched-markdown/ios/renderer/HeadingRenderer.m
-+++ b/node_modules/react-native-enriched-markdown/ios/renderer/HeadingRenderer.m
-@@ -21,5 +21,5 @@
-
- @implementation HeadingRenderer {
--  RendererFactory *_rendererFactory;
-+  __weak RendererFactory *_rendererFactory;
-   StyleConfig *_config;
- }
-diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/LinkRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/LinkRenderer.m
---- a/node_modules/react-native-enriched-markdown/ios/renderer/LinkRenderer.m
-+++ b/node_modules/react-native-enriched-markdown/ios/renderer/LinkRenderer.m
-@@ -7,5 +7,5 @@
-
- @implementation LinkRenderer {
--  RendererFactory *_rendererFactory;
-+  __weak RendererFactory *_rendererFactory;
-   StyleConfig *_config;
- }
-diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/ListItemRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/ListItemRenderer.m
---- a/node_modules/react-native-enriched-markdown/ios/renderer/ListItemRenderer.m
-+++ b/node_modules/react-native-enriched-markdown/ios/renderer/ListItemRenderer.m
-@@ -22,5 +22,5 @@
-
- @implementation ListItemRenderer {
--  RendererFactory *_rendererFactory;
-+  __weak RendererFactory *_rendererFactory;
-   StyleConfig *_config;
- }
-diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/ListRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/ListRenderer.m
---- a/node_modules/react-native-enriched-markdown/ios/renderer/ListRenderer.m
-+++ b/node_modules/react-native-enriched-markdown/ios/renderer/ListRenderer.m
-@@ -8,5 +8,5 @@
-
- @implementation ListRenderer {
--  RendererFactory *_rendererFactory;
-+  __weak RendererFactory *_rendererFactory;
-   StyleConfig *_config;
-   BOOL _isOrdered;
-diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/ParagraphRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/ParagraphRenderer.m
---- a/node_modules/react-native-enriched-markdown/ios/renderer/ParagraphRenderer.m
-+++ b/node_modules/react-native-enriched-markdown/ios/renderer/ParagraphRenderer.m
-@@ -7,5 +7,5 @@
-
- @implementation ParagraphRenderer {
--  RendererFactory *_rendererFactory;
-+  __weak RendererFactory *_rendererFactory;
-   StyleConfig *_config;
- }
-diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/RendererFactory.m b/node_modules/react-native-enriched-markdown/ios/renderer/RendererFactory.m
---- a/node_modules/react-native-enriched-markdown/ios/renderer/RendererFactory.m
-+++ b/node_modules/react-native-enriched-markdown/ios/renderer/RendererFactory.m
-@@ -28,4 +28,5 @@
- @implementation RendererFactory {
-   StyleConfig *_config;
-+  // AttributedRenderer owns this factory; cached renderers must not retain it.
-   NSMutableDictionary<NSNumber *, id<NodeRenderer>> *_cache;
- }
-diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/StrikethroughRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/StrikethroughRenderer.m
---- a/node_modules/react-native-enriched-markdown/ios/renderer/StrikethroughRenderer.m
-+++ b/node_modules/react-native-enriched-markdown/ios/renderer/StrikethroughRenderer.m
-@@ -6,5 +6,5 @@
-
- @implementation StrikethroughRenderer {
--  RendererFactory *_rendererFactory;
-+  __weak RendererFactory *_rendererFactory;
-   StyleConfig *_config;
- }
-diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/StrongRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/StrongRenderer.m
---- a/node_modules/react-native-enriched-markdown/ios/renderer/StrongRenderer.m
-+++ b/node_modules/react-native-enriched-markdown/ios/renderer/StrongRenderer.m
-@@ -8,5 +8,5 @@
-
- @implementation StrongRenderer {
--  RendererFactory *_rendererFactory;
-+  __weak RendererFactory *_rendererFactory;
-   StyleConfig *_config;
- }
-diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/UnderlineRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/UnderlineRenderer.m
---- a/node_modules/react-native-enriched-markdown/ios/renderer/UnderlineRenderer.m
-+++ b/node_modules/react-native-enriched-markdown/ios/renderer/UnderlineRenderer.m
-@@ -6,5 +6,5 @@
-
- @implementation UnderlineRenderer {
--  RendererFactory *_rendererFactory;
-+  __weak RendererFactory *_rendererFactory;
-   StyleConfig *_config;
- }
-diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
---- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
-+++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
-@@ -1,12 +1,13 @@
- package com.swmansion.enriched.markdown.renderer
-
- import android.content.Context
--import android.text.SpannableString
-+import android.text.Spannable
- import android.text.SpannableStringBuilder
- import com.swmansion.enriched.markdown.parser.MarkdownASTNode
- import com.swmansion.enriched.markdown.spans.ImageSpan
- import com.swmansion.enriched.markdown.spans.MarginBottomSpan
- import com.swmansion.enriched.markdown.styles.StyleConfig
-+import com.swmansion.enriched.markdown.utils.text.MarkdownSpannableFactory
-
- class Renderer {
-   private var cachedFactory: RendererFactory? = null
-@@ -35,7 +36,7 @@
-     document: MarkdownASTNode,
-     onLinkPress: ((String) -> Unit)? = null,
-     onLinkLongPress: ((String) -> Unit)? = null,
--  ): SpannableString {
-+  ): Spannable {
-     val factory =
-       requireNotNull(cachedFactory) {
-         "Renderer must be configured with a style before calling renderDocument."
-@@ -52,7 +53,8 @@
-     // Remove trailing margin from last block element
-     removeTrailingMargin(builder)
-
--    return SpannableString(builder)
-+    // Hand off this render's fresh buffer without flattening its span index.
-+    return MarkdownSpannableFactory.newSpannable(builder)
-   }
-
-   /** Removes trailing newlines and captures the margin of the final element. */
-diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/RenderedSegment.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/RenderedSegment.kt
---- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/RenderedSegment.kt
-+++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/RenderedSegment.kt
-@@ -1,7 +1,7 @@
- package com.swmansion.enriched.markdown.utils.common
-
- import android.content.Context
--import android.text.SpannableString
-+import android.text.Spannable
- import com.swmansion.enriched.markdown.parser.MarkdownASTNode
- import com.swmansion.enriched.markdown.renderer.Renderer
- import com.swmansion.enriched.markdown.spans.ImageSpan
-@@ -9,7 +9,7 @@
-
- sealed interface RenderedSegment {
-   data class Text(
--    val styledText: SpannableString,
-+    val styledText: Spannable,
-     val imageSpans: List<ImageSpan>,
-     val needsJustify: Boolean,
-     val lastElementMarginBottom: Float,
-diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/extensions/SpannableExtensions.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/extensions/SpannableExtensions.kt
---- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/extensions/SpannableExtensions.kt
-+++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/extensions/SpannableExtensions.kt
-@@ -1,7 +1,7 @@
- package com.swmansion.enriched.markdown.utils.text.extensions
-
- import android.content.Context
--import android.text.SpannableString
-+import android.text.Spannable
- import android.text.SpannableStringBuilder
- import android.util.Log
- import com.swmansion.enriched.markdown.spans.MathMeasureRequest
-@@ -15,7 +15,7 @@
- }
-
- /** Swaps MathInlineSpans for MathInlinePlaceholderSpans safe for background-thread measurement. */
--fun SpannableString.replaceMathSpansWithPlaceholders(context: Context) {
-+fun Spannable.replaceMathSpansWithPlaceholders(context: Context) {
-   if (!FeatureFlags.IS_MATH_ENABLED) return
-
-   try {
-diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/TextViewSetup.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/TextViewSetup.kt
---- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/TextViewSetup.kt
-+++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/view/TextViewSetup.kt
-@@ -6,9 +6,11 @@
- import androidx.appcompat.widget.AppCompatTextView
- import androidx.core.view.ViewCompat
- import com.swmansion.enriched.markdown.accessibility.AccessibleMarkdownTextView
-+import com.swmansion.enriched.markdown.utils.text.MarkdownSpannableFactory
-
- fun AccessibleMarkdownTextView.setupAsMarkdownTextView() {
-   setBackgroundColor(Color.TRANSPARENT)
-+  setSpannableFactory(MarkdownSpannableFactory)
-   includeFontPadding = false
-   movementMethod = LinkLongPressMovementMethod.createInstance()
-   setTextIsSelectable(true)
-diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/TableContainerView.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/TableContainerView.kt
---- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/TableContainerView.kt
-+++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/views/TableContainerView.kt
-@@ -9,7 +9,7 @@
- import android.graphics.RectF
- import android.graphics.Typeface
- import android.text.Layout
--import android.text.SpannableString
-+import android.text.Spannable
- import android.text.StaticLayout
- import android.text.TextPaint
- import android.text.style.AlignmentSpan
-@@ -25,6 +25,7 @@
- import com.swmansion.enriched.markdown.styles.TableStyle
- import com.swmansion.enriched.markdown.utils.common.layout.isLayoutRTL
- import com.swmansion.enriched.markdown.utils.common.serialization.MarkdownASTSerializer
-+import com.swmansion.enriched.markdown.utils.text.MarkdownSpannableFactory
- import com.swmansion.enriched.markdown.utils.text.conversion.HTMLGenerator
- import com.swmansion.enriched.markdown.utils.text.extensions.replaceMathSpansWithPlaceholders
- import com.swmansion.enriched.markdown.utils.text.view.LinkLongPressMovementMethod
-@@ -105,7 +106,7 @@
-     node: MarkdownASTNode,
-     isHeader: Boolean,
-     alignment: Layout.Alignment,
--  ): SpannableString {
-+  ): Spannable {
-     val root = MarkdownASTNode(NodeType.Document, children = listOf(MarkdownASTNode(NodeType.Paragraph, children = node.children)))
-     val cellParagraphStyle = styleConfig.tableCellParagraphStyle(tableStyle, isHeader)
-     return styleConfig
-@@ -457,6 +458,7 @@
-     context: Context,
-   ) : androidx.appcompat.widget.AppCompatTextView(context) {
-     init {
-+      setSpannableFactory(MarkdownSpannableFactory)
-       setPadding(0, 0, 0, 0)
-       includeFontPadding = false
-       movementMethod = LinkLongPressMovementMethod.createInstance()
-@@ -466,7 +468,7 @@
-   }
-
-   private data class TableCellData(
--    val attributedText: SpannableString,
-+    val attributedText: Spannable,
-     val plainText: String,
-     val markdownText: String,
-     val isHeader: Boolean,
-diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/MarkdownSpannableFactory.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/MarkdownSpannableFactory.kt
-new file mode 100644
---- /dev/null
-+++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/text/MarkdownSpannableFactory.kt
-@@ -0,0 +1,33 @@
-+package com.swmansion.enriched.markdown.utils.text
-+
-+import android.text.GetChars
-+import android.text.Spannable
-+import android.text.SpannableString
-+import android.text.SpannableStringBuilder
-+
-+/**
-+ * Keeps the renderer's span index through measurement and TextView adoption.
-+ * Each render owns a fresh buffer; callers must not edit its characters after handing it off.
-+ */
-+object MarkdownSpannableFactory : Spannable.Factory() {
-+  override fun newSpannable(source: CharSequence): Spannable =
-+    when (source) {
-+      is SpannableStringBuilder -> InsertionOrderedSpannable(source)
-+      is Spannable -> source
-+      else -> SpannableString(source)
-+    }
-+}
-+
-+/**
-+ * Layout special-cases bare builders and queries paragraph spans in position order.
-+ * Hide that type to preserve priority/insertion order for nested list margins while
-+ * delegating span queries to the builder's index (as in upstream v1.1.1).
-+ */
-+private class InsertionOrderedSpannable(
-+  private val buffer: SpannableStringBuilder,
-+) : Spannable by buffer,
-+  GetChars {
-+  override fun getChars(start: Int, end: Int, dest: CharArray, destoff: Int) = buffer.getChars(start, end, dest, destoff)
-+
-+  override fun toString(): String = buffer.toString()
-+}

@@ -103,6 +103,16 @@ export const LEGEND_PATCH_MARKERS = Object.freeze([
         removeWhen: 'upstream preserves painted dataset readiness during geometry retargeting while concealing genuine dataset replacements',
     },
     {
+        id: 'hidden-web-row-measurement',
+        marker: '!hasMeasuredLayout(',
+        minOccurrences: 3,
+        builds: ['react-native.web.mjs', 'react-native.web.js', 'react.mjs', 'react.js'],
+        defect: 'Hidden rows return a 0 by 0 box. Treating that as a measured size in the layout effect or deferred shrink '
+            + 'can expand the virtualized window until React aborts the nested updates.',
+        evidence: 'sources/components/sessions/transcript/paint/legendWebRowVisibility.real.integration.test.tsx',
+        removeWhen: 'upstream rejects missing layout boxes in the observer, synchronous measurement and deferred shrink paths',
+    },
+    {
         id: 'native-initial-retry-takeover-cancellation',
         marker: 'if (state.scrollingTo !== isStillScrollingTo) return;',
         minOccurrences: 1,
@@ -291,6 +301,24 @@ export const LEGEND_PATCH_MARKERS = Object.freeze([
             + 'Measured: the pending adjust stayed armed through the whole suppression window.',
         evidence: '.project/reviews/2026-08-01-send-transition/Q1-native-mvcp.md',
         removeWhen: 'upstream resolves the pending native adjust before consulting the ignore band, '
+            + 'or drops the pending-adjust state machine',
+    },
+    {
+        id: 'pending-mvcp-no-clamp-left',
+        marker: 'HAPPIER-PENDING-MVCP-NO-CLAMP-LEFT',
+        minOccurrences: 1,
+        builds: LEGEND_NATIVE_RUNTIME_BUILDS,
+        defect: 'doMaintainScrollAtEnd returns early while a pendingNativeMVCPAdjust is armed, and '
+            + 'only a native scroll event retires it. Native emits that event only when it clamps '
+            + 'the offset to the content end. When the content grew past the offset first, nothing '
+            + 'was left to clamp, no event came, and tail maintenance stayed off for the rest of '
+            + 'the stream. Measured on an Android device 2026-11-11: pending amount -1.25 px, '
+            + 'content 55 px past the offset 85 ms later, the reply then ran 1 894 px below the '
+            + 'viewport while the app still held the reader at the end.',
+        evidence: 'sources/components/sessions/transcript/viewport/shell/renderer/'
+            + 'legendNativeMvcpAsymmetry.fabric.native.real.integration.test.tsx '
+            + '("retires a pending native adjust that native has nothing left to clamp")',
+        removeWhen: 'upstream retires a pending native adjust that can no longer be answered, '
             + 'or drops the pending-adjust state machine',
     },
     {

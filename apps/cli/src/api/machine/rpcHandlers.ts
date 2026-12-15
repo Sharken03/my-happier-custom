@@ -58,6 +58,7 @@ import {
 import { buildReplaySeededSpawnRecipe } from '@/session/replay/buildReplaySeededSpawnRecipe';
 import { resolveReplaySourceContextAuthority } from '@/session/replay/resolveReplaySourceContextAuthority';
 import { readReplaySeededCreationFailure } from '@/session/replay/replaySeededCreationFailure';
+import { ensureSessionDirectory } from '@/daemon/startup/ensureSessionDirectory';
 import {
   createSpawnedSession,
   readPersistedReplaySeedSourceRecipe,
@@ -85,6 +86,7 @@ import type { MemoryWorkerHandle } from '@/daemon/memory/memoryWorker';
 import { registerMachineMemoryRpcHandlers } from './rpcHandlers.memory';
 import { registerMachineTerminalRpcHandlers } from './rpcHandlers.terminal';
 import { registerMachineMcpServersRpcHandlers } from './rpcHandlers.mcpServers';
+import { registerMachineChatFolderRpcHandlers } from './rpcHandlers.chatFolders';
 import { registerMachineDirectSessionsRpcHandlers } from './rpcHandlers.directSessions';
 import { registerMachineConnectedServiceQuotaRpcHandlers } from './rpcHandlers.connectedServiceQuotas';
 import { registerMachineConnectedServiceImportRpcHandlers } from './rpcHandlers.connectedServiceImport';
@@ -242,6 +244,7 @@ function normalizeMachineStopSessionResult(result: MachineStopSessionHandlerResu
 
 export type MachineRpcHandlers = {
   spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
+  connectedServiceAdmission?: NonNullable<Parameters<typeof runSessionAgentTransition>[0]['deps']>['connectedServiceAdmission'];
   spawnSessionForHandoff?: (
     options: SpawnSessionOptions,
     hooks: import('@/rpc/handlers/registerSessionHandlers').SpawnSessionRunnerAcceptanceHooks,
@@ -276,6 +279,7 @@ export type MachineRpcHandlerDeps = Readonly<{
   machineRpcWorkingDirectory?: string;
   filesystemAccessPolicy?: FilesystemAccessPolicy;
   emitDirectSessionTranscriptUpdate?: (payload: DirectSessionTranscriptDeltaEphemeral) => void;
+  publishKeptDueAtMs?: (dueAtMs: number | null) => Promise<void>;
   emitActionOperationRevision?: (snapshot: ActionOperationSnapshotV1) => void;
   createAccountPet?: (request: AccountPetCreateRequestV1) => Promise<AccountPetCreateResponseV1>;
   resumeInactiveSessionWhenUsageLimitReady?: ResumeInactiveSessionWhenUsageLimitReady;
@@ -698,6 +702,94 @@ export function registerMachineRpcHandlers(params: Readonly<{
     }
   };
 
+  /**
+   * Row-first spawn for an ordinary new Session, opt-in with HAPPIER_SPAWN_ROW_FIRST=1. The
+   * canonical creator commits the row from the launch nonce and attaches the runner to it, so
+   * the caller gets the Session id before the runner process has booted (about 5 s on a phone).
+   */
+  const spawnRowFirstSession = async (args: Readonly<{
+    directory: string;
+    agentId: string;
+    baseSpawnOptions: SpawnSessionOptions;
+    approvedNewDirectoryCreation: unknown;
+    spawnNonce: string;
+    hasPendingFirstInput: boolean;
+  }>): Promise<SpawnSessionResult> => {
+    // The daemon's own directory rule runs before the row exists, so a declined approval of a
+    // missing directory leaves no empty Session row behind.
+    const directoryReady = await ensureSessionDirectory({
+      directory: args.directory,
+      approvedNewDirectoryCreation: args.approvedNewDirectoryCreation === true,
+    });
+    if (!directoryReady.ok) return directoryReady.response;
+    const credentials = await readCredentials().catch(() => null);
+    if (!credentials) {
+      // No daemon credentials to commit a row with: the runner creates it, as without the setting.
+      return await spawnSession({
+        ...args.baseSpawnOptions,
+        approvedNewDirectoryCreation: args.approvedNewDirectoryCreation as boolean | undefined,
+      });
+    }
+    const connectedServices = ConnectedServiceBindingsV1Schema.safeParse(
+      args.baseSpawnOptions.connectedServices,
+    );
+    let runnerResult: SpawnSessionResult | null = null;
+    try {
+      const created = await createSpawnedSession({
+        credentials,
+        directory: args.directory,
+        backendTarget: { kind: 'builtInAgent', agentId: args.agentId },
+        ...(connectedServices.success ? { connectedServices: connectedServices.data } : {}),
+        spawnNonce: args.spawnNonce,
+        rowFirstCreation: {
+          tag: args.spawnNonce,
+          agentId: args.agentId,
+          // The app routes uploads to this machine by the row's machineId before the runner is up.
+          ...(params.machineId ? { metadata: { machineId: params.machineId } } : {}),
+        },
+        directTransport: {
+          spawn: async (request) => {
+            runnerResult = await spawnSession({
+              ...args.baseSpawnOptions,
+              existingSessionId: request.existingSessionId,
+              ...(request.connectedServiceMaterializationIdentityV1
+                ? { connectedServiceMaterializationIdentityV1: request.connectedServiceMaterializationIdentityV1 }
+                : {}),
+              approvedNewDirectoryCreation: args.approvedNewDirectoryCreation as boolean | undefined,
+            } satisfies SpawnSessionOptions);
+            return runnerResult;
+          },
+        },
+      });
+      const accepted = runnerResult as SpawnSessionResult | null;
+      return {
+        type: 'success',
+        sessionId: created.sessionId,
+        ...(args.hasPendingFirstInput
+          ? {
+              pendingFirstInputAccepted:
+                accepted?.type === 'success' && accepted.runnerAcceptance !== 'preexisting_or_adopted',
+            }
+          : {}),
+      };
+    } catch (error) {
+      if (isAuthenticationError(error)) throw error;
+      const failure = readReplaySeededCreationFailure(error);
+      if (failure.stage === 'spawn') {
+        // The canonical creator already settled the orphaned row.
+        return failure.spawnResult as SpawnSessionResult;
+      }
+      logger.debug('[API MACHINE] Failed to create the row of a new session', {
+        error: failure.errorMessage,
+      });
+      return {
+        type: 'error',
+        errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
+        errorMessage: 'Failed to create a new session',
+      };
+    }
+  };
+
   // Both public spawn RPCs delegate to this single nonce/custody owner. Their
   // response projections intentionally differ below for released-client compatibility.
   type PreparedSpawnRequest = Readonly<{
@@ -1007,6 +1099,24 @@ export function registerMachineRpcHandlers(params: Readonly<{
       }));
     }
 
+    if (
+      process.env.HAPPIER_SPAWN_ROW_FIRST === '1'
+      && !sessionId
+      && normalizedSpawnNonce
+      && normalizedBackendTarget?.kind === 'builtInAgent'
+    ) {
+      const rowFirstSpawnNonce = normalizedSpawnNonce;
+      const rowFirstAgentId = normalizedBackendTarget.agentId;
+      return await executePrepared({ ...baseSpawnOptions, approvedNewDirectoryCreation }, () => spawnRowFirstSession({
+        directory: resolvedDirectory,
+        agentId: rowFirstAgentId,
+        baseSpawnOptions,
+        approvedNewDirectoryCreation,
+        spawnNonce: rowFirstSpawnNonce,
+        hasPendingFirstInput: normalizedPendingFirstInput !== undefined,
+      }));
+    }
+
     const options: SpawnSessionOptions = { ...baseSpawnOptions, sessionId, approvedNewDirectoryCreation };
     return await executePrepared(options, async () => {
       const rawResult = await spawnSession(options);
@@ -1155,6 +1265,10 @@ export function registerMachineRpcHandlers(params: Readonly<{
     },
   });
   registerMachineMcpServersRpcHandlers({ rpcHandlerManager });
+  registerMachineChatFolderRpcHandlers({
+    rpcHandlerManager,
+    chatsDir: configuration.chatsDir,
+  });
   const promptAssetAdapterRegistry = createPromptAssetAdapterRegistry({
     homedir: params.deps?.promptAssetsHomedir,
     happierHomeDir: params.deps?.promptAssetsHappierHomeDir,
@@ -1186,6 +1300,7 @@ export function registerMachineRpcHandlers(params: Readonly<{
     spawnSession,
     stopSession: stopSessionConfirmed,
     emitDirectSessionTranscriptUpdate: params.deps?.emitDirectSessionTranscriptUpdate,
+    publishKeptDueAtMs: params.deps?.publishKeptDueAtMs,
     ...(actionOperationRuntime ? { actionOperations: actionOperationRuntime } : {}),
   });
   registerMachineConnectedServiceQuotaRpcHandlers({
@@ -2209,7 +2324,9 @@ export function registerMachineRpcHandlers(params: Readonly<{
     if (!credentials) {
       return rejectUndispatchedSessionAgentTransition('forbidden');
     }
-    return await runSessionAgentTransition({ credentials, request: parsed.data });
+    return await runSessionAgentTransition({ credentials, request: parsed.data,
+      deps: { connectedServiceAdmission: handlers.connectedServiceAdmission },
+    });
   });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.SESSION_CONTINUATION_INSPECT, async (raw: unknown) => {

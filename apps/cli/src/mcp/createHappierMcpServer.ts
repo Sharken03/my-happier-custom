@@ -3,10 +3,14 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { HappyMcpSessionClient } from '@/mcp/startHappyServer';
 import type { Metadata } from '@/api/types';
 import { logger } from '@/ui/logger';
+import { configuration } from '@/configuration';
+import { linkChatFolderTitle } from '@/daemon/chatFolders/chatFolderTitleLink';
+import { createSessionAgentTitleMetadataUpdater, SessionAgentTitleUpdateDenied } from '@/session/services/setSessionTitle';
 
 import { registerHappierMcpResources } from '@/mcp/resources/registerHappierMcpResources';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createChangeTitleToolHandler } from '@/agent/tools/happierTools/createChangeTitleToolHandler';
+import { createShowImageToolHandler } from '@/agent/tools/happierTools/createShowImageToolHandler';
 import { createStartExecutionRunToolHandler } from '@/agent/tools/happierTools/createStartExecutionRunToolHandler';
 import { normalizeExecutionRunRpcPayload } from '@/session/services/executionRuns';
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
@@ -169,14 +173,14 @@ export function createHappierMcpServer(
         }
 
         try {
-          await Promise.resolve(client.updateMetadata((current) => ({
-            ...current,
-            summary: {
-              text: normalizedTitle,
-              updatedAt: Date.now(),
-            },
+          await Promise.resolve(client.updateMetadata(createSessionAgentTitleMetadataUpdater({
+            title: normalizedTitle,
+            readSettings: () => actionSettingsProvider.getAccountSettings() ?? {},
           })));
         } catch (error) {
+          if (error instanceof SessionAgentTitleUpdateDenied) {
+            return { ok: false as const, errorCode: error.code, error: error.code };
+          }
           logger.debug('[mcp] Failed to update title metadata via session-scoped bridge', {
             sessionId: normalizedSessionId,
             error,
@@ -237,7 +241,7 @@ export function createHappierMcpServer(
 
       resetGlobalVoiceAgent: async () => {},
       isActionEnabled: (id) => isActionEnabled(id),
-      isActionApprovalRequired: (id) => isActionApprovalRequired(id),
+      isActionApprovalRequired: (id, _context, defaultRequired) => isActionApprovalRequired(id, defaultRequired),
     },
   );
 
@@ -272,17 +276,20 @@ export function createHappierMcpServer(
       changeTitle: createChangeTitleToolHandler({
         executor,
         surface: toolSurface,
+        // A chat in its own folder gets a link with its title (daemon/chatFolders).
         afterCommit: async ({ title }) => {
-          // Keep the in-memory session metadata snapshot in sync so the UI / session agent
-          // can reflect the new title immediately (without requiring a full server refresh).
-          await Promise.resolve(client.updateMetadata((current) => ({
-            ...current,
-            summary: {
-              text: title,
-              updatedAt: Date.now(),
-            },
-          })));
+          const sessionPath = resolveLiveClientLocation(client)?.path;
+          if (configuration.chatsDir && typeof sessionPath === 'string') {
+            await linkChatFolderTitle({ sessionPath, chatsDir: configuration.chatsDir, title }).catch((error: unknown) => {
+              logger.warnFile('[happierMcp] chat folder title link failed', { error: String(error) });
+            });
+          }
         },
+      }),
+      showImage: createShowImageToolHandler({
+        resolveWorkingDirectory: () => resolveLiveClientLocation(client)?.path
+          ?? client.getMetadataSnapshot?.()?.path
+          ?? null,
       }),
       startExecutionRun: createStartExecutionRunToolHandler({ executor, surface: toolSurface }),
       executeActionByToolName: actionToolBridge.executeActionByToolName,

@@ -731,6 +731,77 @@ describe('reducer', () => {
             expect(toolMessage?.tool?.result).toBeUndefined();
         });
 
+        describe('older history page applied after the turn ended', () => {
+            // The app applies the newest page first, so the turn end can arrive before the call.
+            function toolCall(id: string, createdAt: number, name = 'CodeSearch'): NormalizedMessage {
+                return {
+                    id: `tool-call-${id}`,
+                    localId: null,
+                    createdAt,
+                    role: 'agent',
+                    isSidechain: false,
+                    content: [{
+                        type: 'tool-call',
+                        id,
+                        name,
+                        input: { query: 'foo' },
+                        description: null,
+                        uuid: `tool-uuid-${id}`,
+                        parentUUID: null,
+                    }],
+                };
+            }
+            function readyEvent(id: string, createdAt: number): NormalizedMessage {
+                return { id, localId: null, createdAt, role: 'event', isSidechain: false, content: { type: 'ready' } };
+            }
+            function readTool(state: ReturnType<typeof createReducer>, id: string) {
+                const messageId = state.toolIdToMessageId.get(id);
+                return messageId ? state.messages.get(messageId)?.tool : null;
+            }
+
+            it('closes a running call from an older page after a ready event', () => {
+                const state = createReducer();
+                reducer(state, [readyEvent('ready-1', 1500)]);
+                reducer(state, [toolCall('tool-1', 1000, 'SubAgent')]);
+
+                expect(readTool(state, 'tool-1')?.state).toBe('unavailable');
+                expect(readTool(state, 'tool-1')?.completedAt).toBe(1500);
+            });
+
+            it('closes a running call from an older page after a terminal lifecycle event', () => {
+                const state = createReducer();
+                reducer(state, [{
+                    id: 'event-complete-1',
+                    localId: null,
+                    createdAt: 2000,
+                    role: 'event',
+                    isSidechain: false,
+                    content: { type: 'task-lifecycle', event: 'task_complete', id: 'turn-1' },
+                }]);
+                reducer(state, [toolCall('tool-1', 1000)]);
+
+                expect(readTool(state, 'tool-1')?.state).toBe('unavailable');
+                expect(readTool(state, 'tool-1')?.completedAt).toBe(2000);
+            });
+
+            it('closes the call at the first turn end after it, as live order does', () => {
+                const state = createReducer();
+                reducer(state, [readyEvent('ready-2', 3000)]);
+                reducer(state, [readyEvent('ready-1', 1500)]);
+                reducer(state, [toolCall('tool-1', 1000)]);
+
+                expect(readTool(state, 'tool-1')?.completedAt).toBe(1500);
+            });
+
+            it('keeps a call running that started after the last turn end', () => {
+                const state = createReducer();
+                reducer(state, [readyEvent('ready-1', 1500)]);
+                reducer(state, [toolCall('tool-1', 2000)]);
+
+                expect(readTool(state, 'tool-1')?.state).toBe('running');
+            });
+        });
+
         it('applies late success results after unavailable closure', () => {
             const state = createReducer();
 

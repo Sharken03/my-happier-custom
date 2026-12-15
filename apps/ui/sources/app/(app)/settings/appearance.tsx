@@ -31,6 +31,7 @@ import {
 import type { ThemeProfileMode } from '@/theme/profiles/themeProfileTypes';
 import type { LocalSettings } from '@/sync/domains/settings/localSettings';
 import { Icon } from '@/components/ui/icons/Icon';
+import { resolveAppIconHost } from '@/components/settings/appearance/appIcon/appIconHost';
 import { isNativeBlurAvailable } from '@/components/ui/glass/blurMaterial';
 import {
     LOADING_INDICATOR_STYLE_LABEL_KEYS,
@@ -90,6 +91,9 @@ function AvatarStylePreviewIcon(props: Readonly<{ styleId: AvatarStyleId }>) {
 export default React.memo(function AppearanceSettingsScreen() {
     const { theme } = useUnistyles();
     const router = useRouter();
+    // Shown only where this device can change its icon: iOS and Android binaries with the native
+    // module (an older binary on a JS update has none), and the desktop app. Not on the web.
+    const appIconAvailable = React.useMemo(() => resolveAppIconHost() !== null, []);
     const deviceType = useDeviceType();
     const foldMetrics = useWindowFoldMetrics();
     const [systemTabBarEnabled, setSystemTabBarEnabled] = useLocalSettingMutable('systemTabBarEnabled');
@@ -109,7 +113,9 @@ export default React.memo(function AppearanceSettingsScreen() {
     const [uiContentWidthMode, setUiContentWidthMode] = useLocalSettingMutable('uiContentWidthMode');
     const [uiMultiPanePanelsEnabled, setUiMultiPanePanelsEnabled] = useLocalSettingMutable('uiMultiPanePanelsEnabled');
     const [uiBackdropBlurEnabled, setUiBackdropBlurEnabled] = useLocalSettingMutable('uiBackdropBlurEnabled');
+    const [connectionRecoveryBannerEnabled, setConnectionRecoveryBannerEnabled] = useLocalSettingMutable('connectionRecoveryBannerEnabled');
     const [hapticsEnabled, setHapticsEnabled] = useLocalSettingMutable('hapticsEnabled');
+    const [permissionRequestHapticsEnabled, setPermissionRequestHapticsEnabled] = useLocalSettingMutable('permissionRequestHapticsEnabled');
     const [detailsPaneTabsBehavior, setDetailsPaneTabsBehavior] = useLocalSettingMutable('detailsPaneTabsBehavior');
     const [tabBarGitBadgeMode, setTabBarGitBadgeMode] = useSettingMutable('tabBarGitBadgeMode');
     const [tabBarFriendsBadgeEnabled, setTabBarFriendsBadgeEnabled] = useSettingMutable('tabBarFriendsBadgeEnabled');
@@ -363,6 +369,18 @@ export default React.memo(function AppearanceSettingsScreen() {
                 />
             </ItemGroup>
 
+            {appIconAvailable ? (
+                <ItemGroup>
+                    <Item
+                        testID="settings-appearance-appIcon"
+                        title={t('settingsAppearance.appIcon.title')}
+                        subtitle={t('settingsAppearance.appIcon.rowSubtitle')}
+                        icon={<Icon name="smiley" size={29} color={theme.colors.accent.indigo} />}
+                        onPress={() => router.push('/settings/appearance/app-icon')}
+                    />
+                </ItemGroup>
+            ) : null}
+
             {/* Language Settings */}
             <ItemGroup title={t('settingsLanguage.title')} footer={t('settingsLanguage.description')}>
                 <Item
@@ -497,6 +515,20 @@ export default React.memo(function AppearanceSettingsScreen() {
                     }
                     showChevron={false}
                 />
+                <Item
+                    testID="settings-appearance-connection-banner"
+                    title={t('settingsAppearance.connectionBanner')}
+                    subtitle={t('settingsAppearance.connectionBannerDescription')}
+                    icon={<Icon name="wifi-high" size={29} color={theme.colors.accent.green} />}
+                    rightElement={
+                        <Switch
+                            testID="settings-appearance-connection-banner-switch"
+                            value={connectionRecoveryBannerEnabled !== false}
+                            onValueChange={setConnectionRecoveryBannerEnabled}
+                        />
+                    }
+                    showChevron={false}
+                />
                 <DropdownMenu
                     open={openDetailsTabsMenu}
                     onOpenChange={setOpenDetailsTabsMenu}
@@ -534,6 +566,22 @@ export default React.memo(function AppearanceSettingsScreen() {
                                 testID="settings-appearance-haptics-switch"
                                 value={hapticsEnabled !== false}
                                 onValueChange={setHapticsEnabled}
+                            />
+                        }
+                        showChevron={false}
+                    />
+                    <Item
+                        testID="settings-appearance-permission-haptics"
+                        title={t('settingsAppearance.permissionHaptics')}
+                        subtitle={t('settingsAppearance.permissionHapticsDescription')}
+                        icon={<Icon name="shield-check" size={29} color={theme.colors.accent.orange} />}
+                        disabled={hapticsEnabled === false}
+                        rightElement={
+                            <Switch
+                                testID="settings-appearance-permission-haptics-switch"
+                                value={hapticsEnabled !== false && permissionRequestHapticsEnabled !== false}
+                                disabled={hapticsEnabled === false}
+                                onValueChange={setPermissionRequestHapticsEnabled}
                             />
                         }
                         showChevron={false}

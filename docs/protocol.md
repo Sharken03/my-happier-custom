@@ -46,7 +46,9 @@ auth: {
   token: "<bearer token>",
   clientType: "user-scoped" | "session-scoped" | "machine-scoped",
   sessionId?: "<session id>",
-  machineId?: "<machine id>"
+  machineId?: "<machine id>",
+  sessionUpdateInterest?: "<session id>",
+  liveTranscriptDisabled?: true
 }
 ```
 
@@ -59,6 +61,22 @@ Rules enforced server-side:
 - `user-scoped`: receives account-wide updates.
 - `session-scoped`: receives updates for a specific session only.
 - `machine-scoped`: used by daemons; receives machine updates and emits machine state.
+
+In 0.2 development, a session runner's `user-scoped` connection declares
+`sessionUpdateInterest` for its Session. The relay continues to deliver account
+updates on that connection and limits session-targeted delivery to the named
+Session. The declaration only narrows delivery within the authenticated account.
+Omitted or malformed declarations keep the broad audience, and older relays
+ignore the optional field. During a rolling relay upgrade, older publishers can
+still send the broad audience the pre-upgrade payloads.
+
+In 0.2 development, user-scoped RPC and concurrent-server cache connections send
+`liveTranscriptDisabled: true` because they do not consume live transcript frames.
+The relay excludes these connections from hosted stream segments and deltas and
+Direct transcript deltas. Durable session updates and other ephemeral events
+still follow their existing routes. The main UI sync connection omits the field.
+Missing or malformed values preserve the usual audience. Older relays ignore the
+field, and older publishers can still send frames during a rolling relay upgrade.
 
 ### Server -> client events
 The server emits two event types:
@@ -249,7 +267,10 @@ snapshot repair and checkpoints it only after successful repair. Every repair
 requires materializing reads started after that capture: active refresh commands
 finish before a fresh queue cycle, and the sessions queue drains any older shared
 direct list read before fetching again. Existing wait budgets, stopped queues and
-terminal failures still prevent checkpointing an incomplete repair. Established
+terminal failures still prevent checkpointing an incomplete repair. If a partial
+list refresh retains older ordinary rows, snapshot repair verifies those rows
+through the required-only list and its exact-read fallback before saving the
+cursor. A failed verification leaves the previous cursor in place. Established
 cursors materialize each page's changed sessions through the same row reader
 before checkpointing. Share, pin and membership changes still reconcile the
 ordinary list; metadata/activity-only pages do not replace it. Targeted reads
@@ -357,6 +378,8 @@ After a bounded direct read or push reports a page-limited backlog, the next liv
 The existing tail-discontinuity owner represents both hosted sequence gaps and direct opaque-cursor gaps. Direct continuity is established by original source-row overlap, never timestamps or displayed tool identities. The same transcript projection keeps the connected suffix visible with the existing “Earlier messages” separator, while retaining disconnected older rows in the cache. Normal older-edge loading walks from the latest island into the hole; after overlap it resumes the preserved pre-gap older cursor. Stacked jumps retain the deepest prefix, and terminal exhaustion stops network requests without pretending that an unbridged gap became contiguous.
 
 Within the main transcript, initial-fill and jump reads report exhaustion to the existing older-pagination machine rather than retaining a separate component flag. A later fillable tail gap can reset an exhausted pager; that reset alone does not fetch a page or move the viewport. If bounded initial fill leaves the main transcript too short to scroll, “Earlier messages” lets the reader request one page through that same pager and prepend path. It does not restart automatic fill or use the main cursor inside a target window. Sidechain and public transcript lists retain their dataset-scoped pagination lifecycles.
+
+On Android the main transcript holds a fetched older page while a native fling runs and applies it when the fling ends or a drag stops it. The Android ScrollView re-creates a running fling after content above the viewport grows, and that fling can run against the reader's direction. The page is fetched and decrypted during the hold, and the source-identity check runs again before it is applied. iOS and web apply older pages at once.
 
 An older-page response is admitted only while the accepted transcript window that requested it still exists. Ordinary tail growth preserves that window identity; source reset or replacement retires it, so a held response cannot reinsert rows from the replaced source even when cursor strings are reused. Forward reads and staged snapshots also check their request-start cursor so they cannot overwrite a newer accepted tail.
 
