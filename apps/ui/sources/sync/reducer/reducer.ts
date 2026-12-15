@@ -131,7 +131,11 @@ import { equalOptionalStringArrays } from "./helpers/arrays";
 import { coerceStreamingToolResultChunk, mergeExistingStdStreamsIntoFinalResultIfMissing, mergeStreamingChunkIntoResult } from "./helpers/streamingToolResult";
 import type { OrphanToolResultBucket } from "./helpers/orphanToolResults";
 import { isDebugFlagEnabled } from "./helpers/debugFlags";
-import { markRunningToolsUnavailable } from "./helpers/markRunningToolsUnavailable";
+import {
+    closeRunningToolsPassedByRecordedTurnEnds,
+    markRunningToolsUnavailable,
+    recordTurnEnd,
+} from "./helpers/markRunningToolsUnavailable";
 import { compareIncomingTranscriptRowsOldestFirst, normalizeTranscriptSeq } from "../domains/messages/transcriptOrdering";
 import {
     applyTranscriptObservationMetadata,
@@ -238,6 +242,11 @@ export type ReducerState = {
      * even when providers emit interleaved keepalive chunks or the reducer processes messages in separate invocations.
      */
     sidechainThinkingMergeCursors: Map<string, string>;
+    /**
+     * Instants at which turns ended (ready events and terminal task lifecycle events), ascending.
+     * A call from an older history page that arrives after its turn end is closed by them.
+     */
+    turnEndedAtMs?: number[];
     latestTodos?: {
         todos: Array<{
             content: string;
@@ -577,6 +586,8 @@ export function reducer(
             changed,
         });
     }
+    if (typeof latestReadyEventAt === 'number') recordTurnEnd(state, latestReadyEventAt);
+    closeRunningToolsPassedByRecordedTurnEnds({ state, messageIds: changed, changed });
 
     // The process that hosted every one of these tool calls is gone. Subagent sidechains have no
     // other closing path — nothing can ever write their result — so this is the sweep that stops
