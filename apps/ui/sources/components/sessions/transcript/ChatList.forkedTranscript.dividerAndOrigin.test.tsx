@@ -301,6 +301,10 @@ vi.mock('@/components/sessions/transcript/toolCalls/units/ToolCallsGroupUnitHead
     capturedToolGroupUnitHeaderProps.push(props);
     return React.createElement('ToolCallsGroupUnitHeaderRowWithSessionCommon');
   },
+  ToolCallsGroupUnitLiveHeaderRow: (props: any) => {
+    capturedToolGroupUnitHeaderProps.push(props);
+    return React.createElement('ToolCallsGroupUnitLiveHeaderRow');
+  },
 }));
 
 vi.mock('@/components/sessions/transcript/toolCalls/units/ToolCallsGroupUnitToolRow', () => ({

@@ -36,6 +36,7 @@ export type TranscriptSessionCommonSettings = Pick<Settings,
     | 'transcriptStreamingSettleDelayMs'
     | 'transcriptStreamingSmoothingEnabled'
     | 'transcriptHideSuggestedRepliesAfterReply'
+    | 'transcriptUserBubbleNarrow'
     | 'transcriptToolCallsCollapsedPreviewCount'
     | 'transcriptToolCallsGroupShowBackground'
     | 'transcriptToolCallsGroupOpenMode'
@@ -54,7 +55,10 @@ export type TranscriptMessageDisplayCommon = Pick<TranscriptSessionCommonSetting
     | 'transcriptStreamingSettleDelayMs'
     | 'transcriptStreamingSmoothingEnabled'
     | 'transcriptHideSuggestedRepliesAfterReply'
-> & Readonly<{
+>
+    // Optional: without the setting a user bubble may fill the row.
+    & Partial<Pick<TranscriptSessionCommonSettings, 'transcriptUserBubbleNarrow'>>
+    & Readonly<{
     workspacePath: string | null;
     /**
      * Carried as a prop so the transcript list resolves it once for every row it hoists common
@@ -163,6 +167,7 @@ export function useTranscriptSessionCommon(sessionId: string): TranscriptSession
     const transcriptStreamingSettleDelayMs = useSetting('transcriptStreamingSettleDelayMs');
     const transcriptStreamingSmoothingEnabled = useSetting('transcriptStreamingSmoothingEnabled');
     const transcriptHideSuggestedRepliesAfterReply = useSetting('transcriptHideSuggestedRepliesAfterReply');
+    const transcriptUserBubbleNarrow = useSetting('transcriptUserBubbleNarrow');
     const transcriptToolCallsCollapsedPreviewCount = useSetting('transcriptToolCallsCollapsedPreviewCount');
     const transcriptToolCallsGroupShowBackground = useSetting('transcriptToolCallsGroupShowBackground');
     const transcriptToolCallsGroupOpenMode = useResolvedToolCallsGroupOpenMode();
@@ -201,6 +206,7 @@ export function useTranscriptSessionCommon(sessionId: string): TranscriptSession
             transcriptStreamingSettleDelayMs,
             transcriptStreamingSmoothingEnabled,
             transcriptHideSuggestedRepliesAfterReply,
+            transcriptUserBubbleNarrow,
             workspacePath,
         }), [
             debugInformationEnabled,
@@ -217,6 +223,7 @@ export function useTranscriptSessionCommon(sessionId: string): TranscriptSession
             transcriptStreamingSettleDelayMs,
             transcriptStreamingSmoothingEnabled,
             transcriptHideSuggestedRepliesAfterReply,
+            transcriptUserBubbleNarrow,
             workspacePath,
         ]);
 

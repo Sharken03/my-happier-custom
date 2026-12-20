@@ -623,7 +623,7 @@ function UserTextBlock(props: {
   const provenance = readSessionMessageProvenanceV1(props.message.meta);
   const quoteMarkdownProps = useTranscriptQuoteMarkdownProps(props.sessionId, !isDiscarded && props.historical !== true);
   const handleJumpToAnchor = useStructuredMessageJumpHandler(props.sessionId, props.canOpenFiles);
-  const userBubbleNarrow = useSetting('transcriptUserBubbleNarrow') === true;
+  const userBubbleNarrow = props.messageDisplayCommon.transcriptUserBubbleNarrow === true;
 
   const isVoiceAgentTurn = React.useMemo(() => {
     const envelope = parseHappierMetaEnvelope(props.message.meta);

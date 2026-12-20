@@ -70,3 +70,10 @@ sources/components/sessions/transcript/MessageView.userBubbleWidth.test.tsx
 sources/text/i18n.integrity.test.ts
 sources/components/sessions/shell/row/sessionRowTitleColorRole.test.ts
 sources/components/sessions/transcript/viewport/entryRestore/host/useTranscriptEntryHost.initialFill.test.tsx
+sources/voice/local/localVoiceEngine.tts.spec.ts
+sources/components/sessions/transcript/ChainTranscriptList.presentationParity.test.tsx
+sources/components/sessions/transcript/ChatList.flashListV2.test.tsx
+sources/components/sessions/transcript/ChatList.forkedTranscript.dividerAndOrigin.test.tsx
+sources/components/sessions/transcript/ChatList.messagePinsHostWiring.test.tsx
+sources/components/sessions/transcript/MessageView.copyButtonHitSlop.web.test.tsx
+sources/components/sessions/transcript/MessageView.timestamps.test.tsx
