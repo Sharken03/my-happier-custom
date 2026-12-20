@@ -122,7 +122,11 @@ jobs:
             (
               set -euo pipefail
               yarn -s typecheck
-              yarn -s vitest run --config vitest.config.ts "${tests[@]}"
+              # The tests run without the app settings of this build, as in typecheck.yml: with a
+              # server URL set, the transcript tests look for a browser origin they do not have.
+              env -u EXPO_PUBLIC_HAPPIER_SERVER_URL -u EXPO_PUBLIC_HAPPIER_SOCKET_FORCE_WEBSOCKET \
+                -u EXPO_PUBLIC_HAPPIER_SYNC_TUNING_JSON \
+                yarn -s vitest run --config vitest.config.ts "${tests[@]}"
             ) || rc=$?
             echo "$rc" > "$RUNNER_TEMP/ui-check.rc"
           ) > "$RUNNER_TEMP/ui-check.log" 2>&1 &
