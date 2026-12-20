@@ -1,8 +1,18 @@
 import { readFileSync } from 'node:fs';
 
 import { DefaultTransport } from '@/agent/transport';
+import type { AcpToolCallAutoReview } from '@/agent/transport/TransportHandler';
 
-import { isAgyInvokeSubagentInput } from './agySubagentSidechains';
+import { isAgySubagentWork, isAgySubagentWorkInput, type AgySubagentWork } from './subagents/agySubagentWork';
+
+const UPDATE_STEPS_TITLE = 'Run update_steps';
+
+/** agy reports its `update_steps` checklist only as a generic `other` call carrying `steps`, never as an ACP plan. */
+function isAgyUpdateStepsInput(input: Record<string, unknown>): boolean {
+  const acp = input._acp;
+  return Array.isArray(input.steps)
+    && typeof acp === 'object' && acp !== null && (acp as Record<string, unknown>).title === UPDATE_STEPS_TITLE;
+}
 
 /**
  * agy (`agy acp`) sends its tool arguments in PascalCase (`Path`, `CommandLine`, `Target`, ...) and
@@ -238,8 +248,8 @@ export function projectAgyToolUpdate<T extends { content?: unknown }>(update: T,
   const args = asRecord(record.rawInput);
   if (!args) return update;
   const name = agyToolName(record, args);
-  // A sub-agent launch keeps agy's own shape: the SubAgent card and its sidechain read it.
-  if (!name || name === 'invoke_subagent') return update;
+  // A call that hands sub-agents work keeps agy's own shape: its SubAgent card and sidechain read it.
+  if (!name || name === 'invoke_subagent' || isAgySubagentWork(record)) return update;
   const projection = project(name, args, record, readFile);
   const next: UnknownRecord = { ...record, kind: projection.kind, rawInput: projection.rawInput };
   if (projection.rawOutput) next.rawOutput = projection.rawOutput;
@@ -247,16 +257,39 @@ export function projectAgyToolUpdate<T extends { content?: unknown }>(update: T,
 }
 
 export class AgyTransport extends DefaultTransport {
-  constructor() {
+  constructor(private readonly subagents: AgySubagentWork | null = null) {
     super('agy');
   }
 
-  override sanitizeToolUpdateContent<T extends { content?: unknown }>(update: T): T {
-    return projectAgyToolUpdate(update);
+  /** agy reports calls that hand subagents work as generic `other` calls; each is the sub-agent card of that work. */
+  override determineToolName(toolName: string, _toolCallId: string, input: Record<string, unknown>): string {
+    if (isAgySubagentWorkInput(input)) return 'SubAgent';
+    return isAgyUpdateStepsInput(input) ? 'TodoWrite' : toolName;
   }
 
-  /** agy reports `invoke_subagent` as a generic `other` call; it is the sub-agent launch its sidechain hangs under. */
-  override determineToolName(toolName: string, _toolCallId: string, input: Record<string, unknown>): string {
-    return isAgyInvokeSubagentInput(input) ? 'SubAgent' : toolName;
+  /**
+   * agy 1.5.25 (accept-edits mode) puts `_meta.antigravity.autoReview` = `{ decision: approved|escalated,
+   * mode, trigger?: { type } }` on a call's `pending` update and on its `session/request_permission`.
+   */
+  readToolCallAutoReview(meta: Readonly<Record<string, unknown>>): AcpToolCallAutoReview | null {
+    const antigravity = asRecord(meta.antigravity);
+    const review = asRecord(antigravity?.autoReview);
+    if (review?.decision !== 'approved' && review?.decision !== 'escalated') return null;
+    const trigger = asRecord(review.trigger)?.type;
+    return {
+      decision: review.decision,
+      ...(typeof review.mode === 'string' && review.mode ? { mode: review.mode } : {}),
+      ...(typeof trigger === 'string' && trigger ? { trigger } : {}),
+    };
+  }
+
+  /**
+   * A call that handed subagents work stays open while they work (see `AgySubagentWork`), so that
+   * revision reads agy's own update first; every other call takes the shape of Pi's tools.
+   */
+  override sanitizeToolUpdateContent<T extends { content?: unknown }>(update: T): T {
+    return projectAgyToolUpdate(
+      this.subagents ? this.subagents.reviseToolUpdate(update as T & Readonly<{ toolCallId?: unknown }>) : update,
+    );
   }
 }

@@ -641,7 +641,13 @@ describe('useTranscriptScrollObservationHost identity stability', () => {
         await hook.unmount();
     });
 
-    it('keeps active-window proximity off the ordinary tail cursor and routes its reached threshold to the window owner', async () => {
+    it.each([
+        ['online', true],
+        ['offline', false],
+    ])('keeps active-window proximity off the ordinary tail cursor and routes its reached threshold to the window owner (agent %s)', async (
+        _agentState,
+        sessionActive,
+    ) => {
         const members = createStableMembers();
         const element = createScrollElement();
         Object.defineProperties(element, {
@@ -677,7 +683,7 @@ describe('useTranscriptScrollObservationHost identity stability', () => {
             .mockImplementation(() => new Promise(() => {}));
         const hook = await renderHook(
             (deps: ScrollObservationHostDeps) => useTranscriptScrollObservationHost(deps),
-            { initialProps: { ...buildDeps(members), isLoaded: true } },
+            { initialProps: { ...buildDeps(members), isLoaded: true, sessionActive } },
         );
 
         hook.getCurrent().onScroll({

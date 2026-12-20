@@ -45,6 +45,16 @@ graph TB
 - **Persistence/config:** `src/persistence.ts` + `src/configuration.ts` manage local state in `~/.happy`.
 - **Agents:** `src/claude`, `src/codex`, `src/gemini` provide provider-specific runners.
 
+## CLI session dispatch (development)
+
+CLI dispatch resolves the registered command from argv after removing the tmux
+wrapper option. The same session command classification controls tmux admission,
+daemon autostart, and inherited terminal detection. Interactive default-agent
+sessions still accept positional prompts. A bare word in a noninteractive launch
+requires an explicit session or provider operation, and dispatch checks that
+before starting the tmux host. The host receives the effective argv and puts its
+internal startup options before the `--` terminator.
+
 ## Session message provenance and references (development)
 
 Session-bound Happier action and MCP tools bind their sender independently of the
@@ -335,6 +345,10 @@ preferred-Agent model rather than adding another default field.
 
 ### Profile environment on daemon launch (development)
 
+`happier session create --launch-profile` resolves an ID or display name before
+dispatching the spawn. The request, tracked spawn options and session metadata
+carry the canonical profile ID. Renaming a profile leaves that identity intact.
+
 The daemon runtime snapshot restores the session's persisted `profileId` when a
 resume or respawn caller omits it. An explicit empty identity selects no profile.
 For fresh and resumed sessions with a profile ID, the child-environment owner
@@ -347,10 +361,12 @@ updated CLI daemon and uses the existing spawn RPC and session metadata format.
 
 ## Automated session targets and permissions (development)
 
-Action machine discovery reads the authenticated account inventory on the selected
-relay, independently of the caller's local daemon profiles. Revoked and replaced
-rows are excluded; offline machines remain visible with `daemonRunning: false`.
-An unreadable inventory reports an error instead of an empty fleet.
+Action machine discovery and `happier machine list` share the authenticated
+account inventory on the selected relay. Revoked and replaced rows are excluded.
+Offline machines remain visible with `daemonRunning: false` in action results and
+`active: false` in CLI JSON. When the inventory cannot be read, the action reports
+`action_failed` and `happier machine list --json` reports `machine_inventory_unavailable`.
+The action limits its options while the CLI lists the full inventory.
 
 An explicit `machineId` in session creation dispatches and resolves its launch nonce
 through exact-machine RPC. An unavailable target fails without local execution or
@@ -614,20 +630,31 @@ holders remain alive and return `daemon_stop_incomplete`; stale live owners whos
 identity cannot be read also remain incomplete, while startup/health diagnostics retain their
 stale-ignore policy. Graceful stop waits for process exit, and forced stop requires daemon process classification and confirmed death after the
 existing TERM/KILL waits. The shared process signal probe treats access denial and unknown
-probe failures as inconclusive, preserving live ownership. For a PID hidden by a namespace,
+probe failures as inconclusive, preserving live ownership. Startup bypasses Stop when the
+incumbent is absent and proceeds to acquire the lifecycle lock. A mismatched publication still
+uses the confirmed Stop path, including when its presence is unverified. A live local PID on a
+legacy lock may refer to a different process than its owner. Acquisition preserves the lock even
+if the PID belongs to an unrelated process or its endpoint refuses connections. An unverified
+incumbent blocks startup with a nonzero exit. If the PID is
+absent, acquisition checks matching published control before reclaiming and verifies the observed
+lock still owns its path. An unreachable control request leaves ownership unresolved. Forced Stop requires
+local daemon identity before sending a signal. For a PID hidden by a namespace,
 the existing authenticated control probe establishes publication presence. Its transport failures
 remain unverified. After observing a hidden owner through authenticated ping or an accepted
 authenticated stop, confirmed stop requires the matching lifecycle lock to release after control ceases, because control closes before final cleanup; without an
 observed lock confirmation remains incomplete. Ordinary dead publications remain absent, and stop
 reclaims their unchanged state and matching lifecycle lock through persistence's exact-owner file
-primitive. Cleanup requires proven process absence and the captured lock bytes; a replacement
-state or lock cancels reclamation. Live, inaccessible, unverified, and hidden owners are not
+primitive. Cleanup requires proven process absence and the captured lock identity. A replacement
+state or lock cancels reclamation, even when the new lock contains the same PID. Live, inaccessible, unverified, and hidden owners are not
 reclaimed by the stop observer. Status
-projections and service-update readers share the same presence owner; full daemon health inspection
-also validates process identity. An unverified publication remains explicit in status output and
+projections and service-update readers share the same presence owner. Relay inventory uses
+visible PID liveness without an authenticated control request. Full daemon health inspection also
+validates process identity. An unverified publication remains explicit in status output and
 blocks service-update planning until authenticated presence can be observed. Initial startup-only
 locks outside an observable PID namespace,
 with no authenticated publication, cannot establish that namespace relationship.
+A matching version on an unverified publication cannot establish startup success.
+Both start commands use the same incumbent verification as lifecycle-lock acquisition.
 
 `multiDaemon.stopAllDaemonsBestEffort` attempts every durable publication under the home's
 servers directory, including removed profiles, all release-ring filenames, and startup-only
@@ -1133,8 +1160,9 @@ Current development source keeps compact integrated window controls in the left 
 default on Windows and Linux; macOS keeps its native traffic lights. Windows users can opt into
 **Use Windows title bar** in desktop settings to show the standard Windows frame and controls.
 The native policy in `apps/ui/src-tauri/src/window_chrome.rs` owns both modes, and the UI derives
-its controls and setting state from that policy's returned result. Both modes keep the same
-close-to-tray behavior: closing the main window hides it, and the tray reopens it.
+its controls and setting state from one shared policy read. If the read fails, desktop settings
+offers **Retry** and shares the recovered policy with the controls and drag regions. Both modes
+keep the same close-to-tray behavior: closing the main window hides it, and the tray reopens it.
 
 The native preference owner, `window_chrome_preferences.rs`, stores the choice in the channel's
 AppConfig directory at `window-state/main-window-chrome.json`. It loads before main-window
@@ -1457,6 +1485,19 @@ directories. User-configured locations and ordinary tool caches are preserved,
 while inherited connected-service authentication is still scrubbed. Account
 selection, pool cutover, refresh and recovery remain with their existing owners.
 
+The isolation bundle (`src/runtime/isolation/resolveBackendIsolationBundle.ts`,
+built in `createExecutionRunBackend`) is the one owner of helper isolation.
+Every one-off helper reaches it with `retentionPolicy: 'ephemeral'`: memory
+hints and replay summaries as execution runs, and commit messages
+(`ephemeral.task.run`) with scope `ephemeral_task`, which keeps the session's
+own connected account instead of scrubbing it. A backend contributes through
+`resolveIsolation` on its execution-run registry descriptor: it may add env and
+cleanup. After an ephemeral run's backend is disposed, the bundle cleanup
+receives the native session ids the run opened. Antigravity deletes the helper
+conversation; the helper runs with the profile's global hooks and MCP servers,
+like every Antigravity session of that account. Configured custom ACP backends
+return before the bundle and have no contribution.
+
 ## API client architecture
 
 ```mermaid
@@ -1739,6 +1780,61 @@ inventory withdraws its choices; a failed discovery retains the last published
 choices. This accommodates V2's initially empty plugin inventory without polling
 or weakening validation against the server's current model inventory.
 
+herdr-core (`hc`, the terminal server behind the Herdr app) is a separate runtime from the
+Herdr terminal multiplexer: its API has terminals, labels and documents, not sessions,
+workspaces and panes. It is therefore its own explicit host, `herdr_core`, owned by
+`integrations/herdrCore`, and is never selected by `auto` or as a substitute for `herdr`.
+The implementation follows herdr-core's published protocol (generation 1, from `hc schema`
+and its `schema/README.md`, observed on `0.1.22`):
+
+- `endpoint.ts` resolves the client socket by herdr-core's documented endpoint order
+  (`HC_SOCKET`, `HC_TERMINAL_SOCKET` inside a terminal, then the directory selected for
+  `HC_SESSION` using the runtime, per-user, and state directory rules). It checks for a
+  socket only in that directory. It never starts a core. A missing socket fails launch closed
+  with `installation_unavailable`. A core is admitted by the protocol generation and methods
+  `hello` advertises, not by parsing a version.
+- `client.ts` speaks JSON-RPC over that socket, one request per plain-mode connection.
+  Literal input for runtime controls has no request method (`terminal.send` always submits and
+  `terminal.keys` accepts only named keys), so it uses a framed attach stream at the terminal's
+  current size and tags the bytes as `AUTOMATIC_INPUT` when negotiated, leaving herdr-core's
+  human quiet period and draft detection untouched. The client checks the program identity
+  in the attach reply and again after Core acknowledges detach, since detach can discard a
+  queued exit notification.
+- `adapter.ts` launches through the shared `terminalHost/launchSpec.ts` handoff (also used by
+  Herdr and Agent Manager), so launch environment never
+  crosses the host API. A herdr-core terminal starts in the core's environment, so the adapter
+  refuses a `preparedLaunch` (an optional native client whose spec expects its host to supply
+  the environment) as `not_started`. The adapter keeps the handoff when a launch error
+  could have occurred after dispatch. Liveness, adoption, input and `happier attach`
+  (`terminal/attachment/herdrCoreAttach.ts`) require a live process, the session label, and
+  the managed runner's command. Herdr Core can restart a lost kept terminal as a shell
+  with the same address and labels. Happier retires the attachment and leaves that shell available.
+  Herdr Core keeps a
+  finished terminal (its last screen and exit code) until it is removed, which tmux, zellij and
+  Herdr panes do not, so the shared confirmed-dead retirement in
+  `terminal/attachment/terminalHostDisposition.ts` calls the optional adapter hook
+  `releaseEndedHost`; the herdr-core adapter removes the record only when it is finished and
+  still describes the session's managed runner. A failure there is logged and never holds
+  the retirement. Placement copies `herdr.space` from the live terminal
+  whose folder most closely contains the session directory, the documented way for an
+  `hc`-started terminal to opt into a space; the app's layout document is not read.
+- Prompt delivery is one `terminal.send` under the shared prompt-submission owner and the
+  prompt write budget. A `blocked` status (a permission or question dialog) is read before
+  the write is authorized and defers with `permission_blocked`. The core holds a send while a
+  person has an unsent draft (up to 60 s) and cancels it when the client disconnects (observed
+  on `0.1.22`), so a send that outlives the budget is not delivered late.
+
+The daemon hosts only the provider-presentation launch on this host (the Claude unified
+terminal). `isTerminalPresentationHostable` in `daemon/spawnHooks.ts` refuses runner and
+optional-client presentations with a spawn error instead of running them outside the selected
+host; a provider with no terminal presentation starts headless, as with every other host. The
+daemon also admits the running core before spawning the runner, resolving the socket from the
+runner's environment (a session or profile environment can name another core), so a missing or
+unsupported core is a spawn refusal (`terminal_host_unavailable`) and not a failure inside the
+runner. Running a provider manually inside an `hc` terminal does not adopt that terminal.
+Session metadata records `terminal.herdrCore = { sessionName, socketPath, terminalId }`, and
+`happier attach` runs `hc attach <terminalId>` against the recorded socket.
+
 Herdr-specific transport lives in `integrations/herdr`. In current development source, the socket client maps
 Windows marker endpoints to Herdr's namespaced pipe address and preserves already-qualified pipe
 names regardless of prefix casing. This transport correction does not enable Windows direct terminal
@@ -1941,6 +2037,14 @@ be verified requires reopening the original server; live custom sockets remain
 attachable. There is no parallel Herdr session synchronization service.
 
 ## Daemon architecture
+
+In current 0.2 development source, the daemon checks the version stamp beside the
+packaged JavaScript entrypoint selected by its launcher. The CLI build stamps the
+version from the compiler input, so editing the checkout's package metadata
+alone does not trigger a restart. If the selected build has no readable stamp,
+the daemon keeps its running version for the comparison. A replacement daemon
+reports its own loaded CLI version during startup, which the incumbent verifies
+before handing off.
 
 In current 0.2 development source, Windows process inspection in
 `apps/cli/src/daemon/doctor.ts` awaits PowerShell/CIM asynchronously for both
@@ -2458,6 +2562,10 @@ member. The daemon projects that pool wait even when its profile is null.
 Codex app-server's accepted terminal failure owns the report; account-change and
 temporary-capacity presentation retain prompt-loop handling without a second
 report, and provider-owned intra-turn retries remain nonterminal.
+When Codex app-server reports a retry for the active turn, the runtime publishes
+its sanitized reconnect message and available details through the standard
+informational transcript event. The provider owns the retry policy and terminal
+turn result.
 
 After a successful Codex continuation, the runtime re-reads a previously
 usage-limited native goal and uses the existing status-only goal setter to
@@ -2808,6 +2916,13 @@ in the existing dead-letter file, preserving its encrypted bytes and allowing la
 mutations to proceed. Missing credentials or an undecryptable payload remain
 retryable so restoring the correct credentials can recover the entry. Both failures
 are reported in the normal file log without request contents.
+A settlement that still exceeds the relay packet budget after the Agent-state write
+path retired all published plain decisions (`agent_state_too_large`) is quarantined
+the same way, so the transcript and turn mutations ordered behind it keep delivering.
+On restart the journal replays through the same write path. When the outbox drops an
+authoritative mutation, or one keeps blocking later mutations past the retry budget
+(including thrown delivery failures, logged with their error code), it reports the
+issue to the session client, which posts a session event message in the transcript.
 Envelope markers are parsed explicitly. An older reader that does not recognize
 the marker uses its existing journal quarantine path rather than another key.
 Released CLI v0.2.15 does not recognize this private mutation kind; its existing

@@ -109,6 +109,71 @@ index 0abbba9..da6385a 100644
      if (styleMap == null) return null
  
      return try {
+diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/accessibility/AccessibleMarkdownTextView.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/accessibility/AccessibleMarkdownTextView.kt
+index bf9ffc0..782cbbb 100644
+--- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/accessibility/AccessibleMarkdownTextView.kt
++++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/accessibility/AccessibleMarkdownTextView.kt
+@@ -5,6 +5,7 @@
+ import android.util.AttributeSet
+ import android.view.KeyEvent
+ import android.view.MotionEvent
++import android.widget.ScrollView
+ import androidx.appcompat.widget.AppCompatTextView
+ 
+ /** AppCompatTextView with built-in TalkBack support via MarkdownAccessibilityHelper. */
+@@ -16,6 +17,52 @@
+     defStyleAttr: Int = 0,
+   ) : AppCompatTextView(context, attrs, defStyleAttr) {
+     val accessibilityHelper = MarkdownAccessibilityHelper(this)
++    private var isTouchGestureActive = false
++    private var isGainingTouchFocus = false
++
++    override fun onTouchEvent(event: MotionEvent): Boolean {
++      if (event.actionMasked == MotionEvent.ACTION_DOWN) isTouchGestureActive = true
++      try {
++        return super.onTouchEvent(event)
++      } finally {
++        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
++          isTouchGestureActive = false
++        }
++      }
++    }
++
++    // Selectable text takes focus on tap, and ReactScrollView.requestChildFocus then scrolls the
++    // focused child's drawing rect on screen, moving the transcript under the finger. The touched
++    // point is already visible, so focus taken by a touch reports a rect inside the nearest scroll
++    // ancestor's visible window. It is placed through the same transform-blind offsets the scroll
++    // view applies, so rotated (inverted list) cells cannot mirror it off screen. getLocalVisibleRect
++    // can't be used: React Native disables clipChildren, so it returns the whole view. Keyboard and
++    // accessibility focus still reveal the view.
++    override fun requestFocus(
++      direction: Int,
++      previouslyFocusedRect: Rect?,
++    ): Boolean {
++      if (!isTouchGestureActive) return super.requestFocus(direction, previouslyFocusedRect)
++      isGainingTouchFocus = true
++      try {
++        return super.requestFocus(direction, previouslyFocusedRect)
++      } finally {
++        isGainingTouchFocus = false
++      }
++    }
++
++    override fun getDrawingRect(outRect: Rect) {
++      super.getDrawingRect(outRect)
++      if (!isGainingTouchFocus) return
++      var ancestor = parent
++      while (ancestor != null && ancestor !is ScrollView) ancestor = ancestor.parent
++      val scrollView = ancestor as? ScrollView ?: return
++      val offset = Rect()
++      scrollView.offsetDescendantRectToMyCoords(this, offset)
++      val visibleY = scrollView.scrollY + scrollView.height / 2 - offset.top
++      outRect.top = visibleY
++      outRect.bottom = visibleY
++    }
+ 
+     override fun dispatchHoverEvent(event: MotionEvent): Boolean =
+       accessibilityHelper.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/parser/Parser.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/parser/Parser.kt
 index 08b031d..d817f1b 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/parser/Parser.kt
@@ -122,25 +187,26 @@ index 08b031d..d817f1b 100644
  ) {
    companion object {
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
-index d638126..eeb9a32 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
 +++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/renderer/Renderer.kt
-@@ -1,12 +1,13 @@
+@@ -1,12 +1,15 @@
  package com.swmansion.enriched.markdown.renderer
- 
+
  import android.content.Context
 -import android.text.SpannableString
 +import android.text.Spannable
  import android.text.SpannableStringBuilder
  import com.swmansion.enriched.markdown.parser.MarkdownASTNode
++import com.swmansion.enriched.markdown.spans.CodeSpan
  import com.swmansion.enriched.markdown.spans.ImageSpan
++import com.swmansion.enriched.markdown.spans.LinkSpan
  import com.swmansion.enriched.markdown.spans.MarginBottomSpan
  import com.swmansion.enriched.markdown.styles.StyleConfig
 +import com.swmansion.enriched.markdown.utils.text.MarkdownSpannableFactory
- 
+
  class Renderer {
    private var cachedFactory: RendererFactory? = null
-@@ -35,7 +36,7 @@ class Renderer {
+@@ -35,7 +38,7 @@
      document: MarkdownASTNode,
      onLinkPress: ((String) -> Unit)? = null,
      onLinkLongPress: ((String) -> Unit)? = null,
@@ -149,16 +215,52 @@ index d638126..eeb9a32 100644
      val factory =
        requireNotNull(cachedFactory) {
          "Renderer must be configured with a style before calling renderDocument."
-@@ -52,7 +53,8 @@ class Renderer {
+@@ -48,11 +51,21 @@
+     val builder = SpannableStringBuilder()
+
+     renderNode(document, builder, onLinkPress, onLinkLongPress, factory)
++    // Keep the link's decoration and the code's font in both measurement and drawing.
++    for (code in builder.getSpans(0, builder.length, CodeSpan::class.java)) {
++      val start = builder.getSpanStart(code)
++      val end = builder.getSpanEnd(code)
++      if (builder.getSpans(start, end, LinkSpan::class.java).isEmpty()) continue
++      val flags = builder.getSpanFlags(code)
++      builder.removeSpan(code)
++      builder.setSpan(code.withLinkColor(), start, end, flags)
++    }
+
      // Remove trailing margin from last block element
      removeTrailingMargin(builder)
- 
+
 -    return SpannableString(builder)
 +    // Hand off this render's fresh buffer without flattening its span index.
 +    return MarkdownSpannableFactory.newSpannable(builder)
    }
- 
+
    /** Removes trailing newlines and captures the margin of the final element. */
+diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt
+--- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt
++++ b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/spans/CodeSpan.kt
+@@ -9,15 +9,18 @@
+ class CodeSpan(
+   private val styleCache: SpanStyleCache,
+   private val blockStyle: BlockStyle,
++  private val linked: Boolean = false,
+ ) : MetricAffectingSpan() {
+   override fun updateDrawState(tp: TextPaint) {
+     applyMonospacedFont(tp)
+-    tp.color = styleCache.codeColor
++    tp.color = if (linked) styleCache.linkColor else styleCache.codeColor
+   }
+
+   override fun updateMeasureState(tp: TextPaint) {
+     applyMonospacedFont(tp)
+   }
++
++  fun withLinkColor(): CodeSpan = CodeSpan(styleCache, blockStyle, linked = true)
+
+   private fun applyMonospacedFont(paint: TextPaint) {
+     paint.textSize = if (styleCache.codeFontSize > 0) styleCache.codeFontSize else blockStyle.fontSize
 diff --git a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/MarkdownViewManagerUtils.kt b/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/MarkdownViewManagerUtils.kt
 index 9f3152d..38fd365 100644
 --- a/node_modules/react-native-enriched-markdown/android/src/main/java/com/swmansion/enriched/markdown/utils/common/MarkdownViewManagerUtils.kt
@@ -1063,18 +1165,32 @@ index f187154..71214ac 100644
  
  - (instancetype)initWithRendererFactory:(id)rendererFactory config:(__unused id)config
 diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/EmphasisRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/EmphasisRenderer.m
-index c6eaca6..319f466 100644
 --- a/node_modules/react-native-enriched-markdown/ios/renderer/EmphasisRenderer.m
 +++ b/node_modules/react-native-enriched-markdown/ios/renderer/EmphasisRenderer.m
-@@ -7,7 +7,7 @@
+@@ -1,4 +1,5 @@
+ #import "EmphasisRenderer.h"
++#import "CodeBackground.h"
+ #import "FontUtils.h"
+ #import "MarkdownASTNode.h"
+ #import "RenderContext.h"
+@@ -7,7 +8,7 @@
  #import <React/RCTFont.h>
- 
+
  @implementation EmphasisRenderer {
 -  RendererFactory *_rendererFactory;
 +  __weak RendererFactory *_rendererFactory;
    StyleConfig *_config;
  }
- 
+
+@@ -50,7 +51,7 @@
+                                 attrs[NSFontAttributeName] ?: cachedFontFromBlockStyle(blockStyle, context);
+                             UIFont *resolvedFont = nil;
+
+-                            if (emphasisFontFamily.length > 0) {
++                            if (emphasisFontFamily.length > 0 && !attrs[CodeAttributeName]) {
+                               resolvedFont = [RCTFont updateFont:currentFont
+                                                       withFamily:emphasisFontFamily
+                                                             size:nil
 diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/HeadingRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/HeadingRenderer.m
 index 2639759..b84f50b 100644
 --- a/node_modules/react-native-enriched-markdown/ios/renderer/HeadingRenderer.m
@@ -1089,18 +1205,32 @@ index 2639759..b84f50b 100644
  }
  
 diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/LinkRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/LinkRenderer.m
-index 8c37b26..80e8346 100644
 --- a/node_modules/react-native-enriched-markdown/ios/renderer/LinkRenderer.m
 +++ b/node_modules/react-native-enriched-markdown/ios/renderer/LinkRenderer.m
-@@ -6,7 +6,7 @@
+@@ -1,4 +1,5 @@
+ #import "LinkRenderer.h"
++#import "CodeBackground.h"
+ #import "FontUtils.h"
+ #import "RenderContext.h"
+ #import "RendererFactory.h"
+@@ -6,7 +7,7 @@
  #import <React/RCTFont.h>
- 
+
  @implementation LinkRenderer {
 -  RendererFactory *_rendererFactory;
 +  __weak RendererFactory *_rendererFactory;
    StyleConfig *_config;
  }
- 
+
+@@ -59,7 +60,7 @@
+                               newAttributes[NSUnderlineStyleAttributeName] = underlineStyle;
+                             }
+
+-                            if (linkFontFamily.length > 0) {
++                            if (linkFontFamily.length > 0 && !attrs[CodeAttributeName]) {
+                               UIFont *currentFont = attrs[NSFontAttributeName];
+                               if (currentFont) {
+                                 UIFont *linkFont = [RCTFont updateFont:currentFont
 diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/ListItemRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/ListItemRenderer.m
 index 3d31558..755c070 100644
 --- a/node_modules/react-native-enriched-markdown/ios/renderer/ListItemRenderer.m
@@ -1166,18 +1296,32 @@ index a4b653c..804cf8c 100644
  }
  
 diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/StrongRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/StrongRenderer.m
-index 393b288..9f8fbb7 100644
 --- a/node_modules/react-native-enriched-markdown/ios/renderer/StrongRenderer.m
 +++ b/node_modules/react-native-enriched-markdown/ios/renderer/StrongRenderer.m
-@@ -7,7 +7,7 @@
+@@ -1,4 +1,5 @@
+ #import "StrongRenderer.h"
++#import "CodeBackground.h"
+ #import "FontUtils.h"
+ #import "MarkdownASTNode.h"
+ #import "RenderContext.h"
+@@ -7,7 +8,7 @@
  #import <React/RCTFont.h>
- 
+
  @implementation StrongRenderer {
 -  RendererFactory *_rendererFactory;
 +  __weak RendererFactory *_rendererFactory;
    StyleConfig *_config;
  }
- 
+
+@@ -48,7 +49,7 @@
+
+                             UIFont *resolvedFont = currentFont;
+
+-                            if (strongFontFamily.length > 0) {
++                            if (strongFontFamily.length > 0 && !attrs[CodeAttributeName]) {
+                               NSString *weight = useNormalWeight ? nil : @"bold";
+                               resolvedFont = [RCTFont updateFont:currentFont
+                                                       withFamily:strongFontFamily
 diff --git a/node_modules/react-native-enriched-markdown/ios/renderer/UnderlineRenderer.m b/node_modules/react-native-enriched-markdown/ios/renderer/UnderlineRenderer.m
 index 7bceb53..15266dc 100644
 --- a/node_modules/react-native-enriched-markdown/ios/renderer/UnderlineRenderer.m

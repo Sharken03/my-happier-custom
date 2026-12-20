@@ -24,6 +24,8 @@ export type AcpProviderTurnSourceHost = Readonly<{
 
 export type AcpProviderTurnSource = Readonly<{
   catchUp(input?: Readonly<{ permissionToolCallId?: string; foregroundActive?: boolean; signal?: AbortSignal }>): Promise<void>;
+  /** This peer sends foreground updates before its prompt response on stdio and the source publishes later turn updates. */
+  foregroundUpdatesEndAtPromptResponse?: boolean;
   /**
    * Offer a live, non-replayed ACP update for the active session before generic turn filtering.
    * Returning true transfers it to the source, which must publish it through an admitted continuation sink
@@ -32,6 +34,11 @@ export type AcpProviderTurnSource = Readonly<{
   claimLiveUpdate?(update: SessionUpdate, context: Readonly<{ foregroundActive: boolean }>): boolean;
   /** Live provider work can overlap a prompt without identifying which input produced a request. */
   hasUnattributedWork?(): boolean;
+  /**
+   * The model that ran the provider's latest generation, for providers that name it only in their own
+   * records. Usage this backend publishes without a model id carries it.
+   */
+  readExecutedModelId?(): string | null;
   /** Capture live work before the host abandons the prompt's unresolved calls. */
   onTurnFinished?(outcome: AcpTurnOutcome): void;
   dispose(): void | Promise<void>;

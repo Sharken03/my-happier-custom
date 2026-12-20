@@ -2037,6 +2037,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         // Agent and the two columns must not disagree about one Session.
         const status = resolveAppliedRuntimeStatus(props.sessionActive);
         return {
+            label,
+            status,
             optionValue: found?.value ?? appliedModelId,
             iconName: APPLIED_RUNTIME_MARKER_ICON[status],
             summary: t(`agentInput.model.${status}`, { model: label }),
@@ -2586,8 +2588,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             return armedComposerTarget.modelLabel ?? armedComposerTarget.label;
         }
         if (!engineChipMarkAgentId) return t('status.unknown');
+        if (effectiveModelPolicy.selectedModelId === 'default' && appliedModelPresentation?.status === 'running') {
+            return appliedModelPresentation.label;
+        }
         return hasAgentPickerOptions ? selectedModelLabel : resolvedAgentLabel;
-    }, [armedComposerTarget, engineChipMarkAgentId, hasAgentPickerOptions, resolvedAgentLabel, selectedModelLabel]);
+    }, [appliedModelPresentation, armedComposerTarget, effectiveModelPolicy.selectedModelId, engineChipMarkAgentId, hasAgentPickerOptions, resolvedAgentLabel, selectedModelLabel]);
     const modelChipStyle = useSetting('agentInputModelChipStyle');
     const engineChipDisplayLabel = React.useMemo(() => {
         if (modelChipStyle !== 'modelAndEffort' || armedComposerTarget) return engineChipLabel;

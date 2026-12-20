@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import type { Message, ToolCallMessage } from '@/sync/domains/messages/messageTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
+import type { SessionRollbackRangeV1 } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 import { getStorage } from '@/sync/domains/state/storage';
 import type { SessionViewportAnchorSnapshot } from '@/sync/sync';
 import type { TranscriptListOrientation } from '@/components/sessions/transcript/listOrientation';
@@ -107,7 +108,11 @@ export type TranscriptItemsPipelineDeps = Readonly<{
      * every row's size version through it.
      */
     resolveActionDraftFieldOptions: ResolveSessionActionFieldOptions;
+    /** Host-supplied from `useSuggestedRepliesAnsweredResolver`, for the same offscreen-row reason as above. */
+    resolveSuggestedRepliesAnswered: (message: Message) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
+    rollbackRanges?: readonly SessionRollbackRangeV1[];
+    rollbackActionsByMessageId?: Readonly<Record<string, unknown>>;
     rowFontScaleKey: string;
     rowWidthBucket: string;
     sessionActive: boolean;
@@ -152,6 +157,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         rendererKind,
         renderWindowIndexMapRef,
         resolveActionDraftFieldOptions,
+        resolveSuggestedRepliesAnswered,
         resolveThinkingExpanded,
         rowFontScaleKey,
         rowWidthBucket,
@@ -196,8 +202,18 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         return toolMessages;
     }, [getTurnMessageById]);
 
+    const jumpWindowFacts = useTranscriptJumpWindowFacts({
+        forkMessageMetadataById,
+        getMessageById: getTurnMessageById,
+        messagesById,
+        sessionId,
+    });
+    // Window boundaries operate on individual sequences, including a target inside a thinking run.
+    const groupThinking = !(targetWindowState ?? jumpWindowFacts.sessionTargetWindowState).isWindowMode;
+    const previousDecomposedItems = React.useRef<readonly ChatTranscriptListItem[]>([]);
     const decomposedItems = React.useMemo<ChatTranscriptListItem[]>(() => {
-        return buildTranscriptTurnUnits({
+        const next = buildTranscriptTurnUnits({
+            previousItems: previousDecomposedItems.current,
             // Window gaps are projection output, never turn-decomposition input.
             items: items.filter((item) => item.kind !== 'transcript-window-gap'),
             getMessageById: getTurnMessageById,
@@ -206,8 +222,16 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             collapsedPreviewCount: resolveTranscriptToolCallsCollapsedPreviewCount(transcriptToolCallsCollapsedPreviewCountSetting),
             bottomCollapseControl: transcriptToolCallsGroupBottomCollapse,
             toolCallsGroupOpenMode: transcriptToolCallsGroupOpenMode,
+            rollbackRanges: deps.rollbackRanges,
+            rollbackActionsByMessageId: deps.rollbackActionsByMessageId,
+            groupThinking,
         });
+        previousDecomposedItems.current = next;
+        return next;
     }, [
+        deps.rollbackRanges,
+        deps.rollbackActionsByMessageId,
+        groupThinking,
         expandedToolCallsAnchorMessageIds,
         forkMessageMetadataById,
         getTurnMessageById,
@@ -217,12 +241,6 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         transcriptToolCallsGroupOpenMode,
     ]);
 
-    const jumpWindowFacts = useTranscriptJumpWindowFacts({
-        forkMessageMetadataById,
-        getMessageById: getTurnMessageById,
-        messagesById,
-        sessionId,
-    });
     const projectionLiveTailAnchor = React.useMemo(() => resolveTranscriptLiveTailAnchor({
         items: decomposedItems,
         getMessageById: getTurnMessageById,
@@ -434,6 +452,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             item,
             latestCommittedActivityKey,
             resolveActionDraftFieldOptions,
+            resolveSuggestedRepliesAnswered,
             resolveThinkingExpanded,
             sessionActive,
             widthBucket: rowWidthBucket,
@@ -448,6 +467,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         groupingMode,
         latestCommittedActivityKey,
         resolveActionDraftFieldOptions,
+        resolveSuggestedRepliesAnswered,
         resolveThinkingExpanded,
         rowFontScaleKey,
         rowWidthBucket,

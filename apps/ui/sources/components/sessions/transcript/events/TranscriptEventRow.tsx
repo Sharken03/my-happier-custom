@@ -4,10 +4,12 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
     isConnectedServiceRuntimeAuthRecoveryCancellation,
     readSessionAgentTransitionDividerV1,
-    readSessionEventOpenUrlActionV1,
+    readSessionEventActionV1,
     SESSION_OPEN_URL_ACTION_LABEL_KEYS,
+    type SessionEventActionV1,
     type SessionOpenUrlActionV1,
 } from '@happier-dev/protocol';
+import { useRouter } from 'expo-router';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import { AgentTransitionDividerRow } from '@/components/sessions/transcript/agentTransition/AgentTransitionDividerRow';
 
@@ -29,6 +31,9 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { MarkdownSpansView } from '@/components/markdown/MarkdownSpansView';
 import { splitPlainTextWithAutoLinks } from '@/components/markdown/parseMarkdownSpans';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { openContinueWithHistoryFlow } from '@/components/sessions/fork/openContinueWithHistoryFlow';
+import type { TranscriptForkCommon } from '@/components/sessions/transcript/transcriptSessionCommon';
+import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 
 const EVENT_ICON_SIZE = 18;
 // Derived, not chosen: the spinner replaces the glyph in the same slot, so it must paint the same
@@ -337,11 +342,59 @@ const OpenUrlActionButton = React.memo(function OpenUrlActionButton(props: { act
     );
 });
 
+/** The Agent's own conversation is gone: one tap is the reader's choice of the shared Continue with history flow. */
+const ContinueWithHistoryActionButton = React.memo(function ContinueWithHistoryActionButton(props: {
+    sessionId: string;
+    forkCommon: TranscriptForkCommon;
+    isForkAllowed: () => boolean;
+}) {
+    const { theme } = useUnistyles();
+    const router = useRouter();
+    const navigateToSession = useNavigateToSession();
+    const { forkCommon, isForkAllowed, sessionId } = props;
+    const label = t('message.eventActionContinueWithHistory');
+    const handlePress = React.useCallback(() => {
+        if (!isForkAllowed()) return;
+        openContinueWithHistoryFlow({
+            sessionId,
+            forkSupportSource: forkCommon.sessionForkSupportSource,
+            settings: forkCommon,
+            executionRunsEnabled: forkCommon.executionRunsEnabled,
+            agentSwitchingEnabled: forkCommon.agentSwitchingEnabled,
+            navigateToSession,
+            navigateToNewSession: (route) => {
+                router.push(route as never);
+            },
+        });
+    }, [forkCommon, isForkAllowed, navigateToSession, router, sessionId]);
+    return (
+        <Pressable
+            testID="transcriptEvent.continueWithHistoryAction"
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            onPress={handlePress}
+            style={({ pressed }) => ([
+                styles.action,
+                {
+                    borderColor: theme.colors.border.default,
+                    backgroundColor: pressed ? theme.colors.surface.pressedOverlay : theme.colors.surface.base,
+                },
+            ])}
+        >
+            <Icon name="clock-counter-clockwise" size={EVENT_INLINE_ACTION_ICON_SIZE} color={theme.colors.text.secondary} />
+            <Text style={[styles.actionText, { color: theme.colors.text.secondary }]}>{label}</Text>
+        </Pressable>
+    );
+});
+
 export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: {
     event: AgentEvent;
     localId?: string | null;
     sessionId?: string | null;
     emphasis?: TranscriptEventEmphasis;
+    /** Present only for a reader who may fork this Session; it enables a notice's continue-with-history action. */
+    forkCommon?: TranscriptForkCommon | null;
+    isForkAllowed?: () => boolean;
 }) {
     const { theme } = useUnistyles();
     const settings = useSettings();
@@ -369,15 +422,15 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
     let detailText: string | undefined;
     let isLoading = false;
     let testID: string | undefined;
-    let openUrlAction: SessionOpenUrlActionV1 | null = null;
+    let action: SessionEventActionV1 | null = null;
 
     if (props.event.type === 'switch') {
         iconName = 'arrows-left-right';
         text = t('message.switchedToMode', { mode: props.event.mode });
     } else if (props.event.type === 'message') {
         iconName = 'info';
-        openUrlAction = readSessionEventOpenUrlActionV1(props.event);
-        text = openUrlAction ? stripTrailingActionUrl(props.event.message, openUrlAction.url) : props.event.message;
+        action = readSessionEventActionV1(props.event);
+        text = action?.kind === 'open_url' ? stripTrailingActionUrl(props.event.message, action.url) : props.event.message;
     } else if (props.event.type === 'terminal-composer-draft-blocked') {
         testID = 'transcript-event-terminal-composer-draft-blocked';
         iconName = 'pause-circle';
@@ -522,7 +575,17 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
                             {detailText}
                         </Text>
                     ) : null}
-                    {openUrlAction ? <OpenUrlActionButton action={openUrlAction} /> : null}
+                    {action?.kind === 'open_url' ? <OpenUrlActionButton action={action} /> : null}
+                    {action?.kind === 'continue_with_history'
+                        && props.sessionId
+                        && props.forkCommon?.sessionForkSupportSource
+                        && props.isForkAllowed ? (
+                        <ContinueWithHistoryActionButton
+                            sessionId={props.sessionId}
+                            forkCommon={props.forkCommon}
+                            isForkAllowed={props.isForkAllowed}
+                        />
+                    ) : null}
                     {props.sessionId && isTerminalComposerDraftBlocked ? (
                         <TerminalComposerClearActionButton
                             sessionId={props.sessionId}

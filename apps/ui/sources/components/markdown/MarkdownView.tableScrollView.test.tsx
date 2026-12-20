@@ -147,10 +147,10 @@ describe('MarkdownView (tables)', () => {
         const findTextNode = (text: string) =>
             screen.findAllByType('Text' as any).find((n) => n.props?.children === text)!;
 
-        // The cell root stays selectable; the formatted spans inherit it (no explicit `selectable`
-        // prop) instead of opting out, which react-native-web would render as `user-select: none`.
-        expect(findTextNode('Stue').props.selectable).toBeUndefined();
-        expect(findTextNode('26,5 %').props.selectable).toBeUndefined();
+        // The formatted spans take the cell's setting instead of opting out, which react-native-web
+        // would render as `user-select: none`.
+        expect(findTextNode('Stue').props.selectable).toBe(true);
+        expect(findTextNode('26,5 %').props.selectable).toBe(true);
     }, 60_000);
 
     it('keeps formatted table cell spans non-selectable on native, where a selectable nested Text breaks the parent', async () => {
@@ -186,11 +186,10 @@ describe('MarkdownView (tables)', () => {
         const findTextNode = (text: string) =>
             screen.findAllByType('Text' as any).find((n) => n.props?.children === text)!;
 
-        // Nothing opts into selection; the formatted span inherits the copy-only root's value.
+        // Nothing opts into selection.
         expect(screen.findAllByType('Text' as any).some((n) => n.props?.selectable === true)).toBe(false);
         expect(findTextNode('plain').props.selectable).toBe(false);
-        // The formatted span inherits the copy-only root instead of forcing a value.
-        expect(findTextNode('Stue').props.selectable).toBeUndefined();
+        expect(findTextNode('Stue').props.selectable).toBe(false);
     }, 60_000);
 
     it('routes a table-cell link through onLinkPress when the handler claims it', async () => {
@@ -270,6 +269,23 @@ describe('MarkdownView (tables)', () => {
         expect(openExternalUrlSpy).not.toHaveBeenCalled();
     }, 60_000);
 
+    it('uses the table selection setting for formatted text and links on web', async () => {
+        mockPlatform('web');
+        const { MarkdownView } = await import('./MarkdownView');
+        const markdown = '| **Item** | Link |\n| --- | --- |\n| **Website** | [Happier](https://happier.dev) |';
+
+        for (const selectable of [true, false]) {
+            const screen = await renderScreen(
+                <MarkdownView markdown={markdown} selectable={selectable} onLinkPress={() => true} />,
+            );
+
+            for (const text of ['Item', 'Website', 'Happier']) {
+                const span = screen.findAllByType('Text').find((node) => node.props.children === text);
+                expect(span?.props.selectable, text).toBe(selectable);
+            }
+        }
+    }, 60_000);
+
     it('copies the table as markdown from its copy button, preserving alignment, escaped pipes and the rendered column count', async () => {
         mockPlatform('android');
         setStringAsyncSpy.mockClear();
@@ -331,6 +347,35 @@ describe('MarkdownView (tables)', () => {
         expect(onLinkPress).toHaveBeenCalledWith('https://happier.dev');
         expect(openExternalUrlSpy).toHaveBeenCalledWith('https://happier.dev');
     }, 60_000);
+
+    it('opens whole code URLs in table cells and honors an explicit destination', async () => {
+        mockPlatform('web');
+        const { MarkdownView } = await import('./MarkdownView');
+        const onLinkPress = vi.fn(() => true);
+        const markdown = [
+            '| Endpoint |',
+            '| --- |',
+            '| http://localhost:5173 |',
+            '| `http://localhost:3000` |',
+            '| [`www.example.com`](https://happier.dev) |',
+            '| `curl http://localhost:3000` |',
+        ].join('\n');
+        const screen = await renderScreen(<MarkdownView markdown={markdown} profile="transcript" onLinkPress={onLinkPress} />);
+        const text = (value: string) => screen.findAllByType('Text').find((node) => node.props.children === value);
+
+        for (const label of ['http://localhost:3000', 'www.example.com']) {
+            const link = text(label);
+            expect(link?.props.accessibilityRole).toBe('link');
+            expect(flattenTestStyle(link?.props.style).fontFamily).toBe('IBMPlexMono-Regular');
+            await pressTestInstanceAsync(link, label);
+        }
+        expect(text('http://localhost:5173')?.props.accessibilityRole).toBe('link');
+        expect(text('curl http://localhost:3000')?.props.accessibilityRole).toBeUndefined();
+        expect(onLinkPress.mock.calls).toEqual([
+            ['http://localhost:3000'],
+            ['https://happier.dev'],
+        ]);
+    });
 
     it('keeps unmatched inline delimiters visible inside a finished table cell', async () => {
         mockPlatform('web');

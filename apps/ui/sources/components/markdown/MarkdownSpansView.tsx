@@ -15,30 +15,19 @@ export type MarkdownSpansViewProps = {
     baseStyle?: StyleProp<TextStyle>;
     onLinkPress?: (url: string) => boolean | void;
     variant?: 'default' | 'thinking';
-    inlineTextSelectable?: boolean;
+    parentTextSelectable?: boolean;
     streamingReveal?: boolean;
     streamingRevealPreset?: StreamingTextRevealPreset;
 };
 
-/**
- * Inline spans normally opt out of selection on native: a selectable nested Text breaks the
- * parent Text's own selection. On web the flag writes `user-select: none` (react-native-web), so a
- * formatted fragment such as bold, code or a link would be unselectable even inside a selectable
- * text root. Web therefore inherits the root's selectability, native keeps the explicit flag.
- */
-export function resolveInlineSpanSelection(inlineTextSelectable: boolean): Readonly<{
-    selectable?: boolean;
-    inheritWebTextSelection?: boolean;
-}> {
-    if (Platform.OS !== 'web') return { selectable: inlineTextSelectable };
-    return inlineTextSelectable ? { selectable: true } : { inheritWebTextSelection: true };
-}
+const INLINE_CODE_DATA_SET = { markdownInlineCode: 'true' } as const;
 
 export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
     const resolveSpanStyle = (name: MarkdownSpan['styles'][number]) =>
         props.variant === 'thinking' && name === 'code' ? styles.thinkingInlineCode : styles[name];
-    const inlineTextSelectable = props.inlineTextSelectable ?? true;
-    const spanSelection = resolveInlineSpanSelection(inlineTextSelectable);
+    const isWeb = Platform.OS === 'web';
+    // Native selection belongs to the enclosing Text root. Web spans need its setting explicitly.
+    const inlineTextSelectable = props.parentTextSelectable === undefined || (isWeb && props.parentTextSelectable);
 
     return (
         <>
@@ -50,7 +39,7 @@ export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
                         return (
                             <Text
                                 key={index}
-                                {...spanSelection}
+                                selectable={inlineTextSelectable}
                                 style={linkStyle}
                             >
                                 {span.text}
@@ -63,14 +52,13 @@ export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
                                 key={index}
                                 accessibilityRole="link"
                                 onPress={() => { void openMarkdownLinkUrl(span.url!, props.onLinkPress); }}
-                                {...spanSelection}
+                                selectable={inlineTextSelectable}
                                 style={linkStyle}
                             >
                                 {span.text}
                             </Text>
                         );
                     }
-                    const isWeb = Platform.OS === 'web';
                     return (
                         <Link
                             key={index}
@@ -86,7 +74,7 @@ export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
                                 span.text
                             ) : (
                                 <Text
-                                    {...spanSelection}
+                                    selectable={inlineTextSelectable}
                                     style={linkStyle}
                                 >
                                     {span.text}
@@ -97,11 +85,12 @@ export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
                 }
 
                 const spanStyle = [props.baseStyle, span.styles.map(resolveSpanStyle)];
-                if (props.streamingReveal === true && !span.styles.includes('code')) {
+                const isCode = span.styles.includes('code');
+                if (props.streamingReveal === true && !isCode) {
                     return (
                         <StreamingTextReveal
                             key={index}
-                            {...spanSelection}
+                            selectable={inlineTextSelectable}
                             style={spanStyle}
                             text={span.text}
                             animated
@@ -113,8 +102,9 @@ export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
                 return (
                     <Text
                         key={index}
-                        {...spanSelection}
+                        selectable={inlineTextSelectable}
                         style={spanStyle}
+                        {...(Platform.OS === 'web' && isCode ? { dataSet: INLINE_CODE_DATA_SET } : {})}
                     >
                         {span.text}
                     </Text>

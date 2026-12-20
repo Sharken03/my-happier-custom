@@ -103,6 +103,7 @@ import { resolveRequestedSessionDirectory } from '@/agent/runtime/resolveRequest
 import { publishClaudeSessionModelsMetadataBestEffort } from '@/backends/claude/sessionControls/publishClaudeSessionModelsMetadataBestEffort';
 import {
     probeClaudeInstalledRuntimeCapabilities,
+    resolveClaudeHelpProbeTimeoutMs,
     resolveClaudeInstalledRuntimeSessionMode,
 } from '@/backends/claude/sessionControls/probeClaudeInstalledRuntimeCapabilities';
 import {
@@ -144,6 +145,7 @@ export interface StartOptions {
         startingMode?: 'local' | 'remote'
         shouldStartDaemon?: boolean
         claudeArgs?: string[]
+        initialPrompt?: string
         startedBy?: 'daemon' | 'terminal'
         /** JavaScript runtime to use for spawning Claude Code (default: 'node') */
         jsRuntime?: JsRuntime
@@ -291,6 +293,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     const startingMode = options.startingMode ?? 'local';
     const daemonUnifiedTerminalPin = readDaemonClaudeUnifiedTerminalPin(startedBy, process.env);
     const initialClaudeRemoteMetaState = resolveInitialClaudeRemoteMetaState({ metaDefaults: options.claudeRemoteMetaDefaults, requestedTerminalHost: options.terminalRuntime?.requested, pinnedUnifiedTerminalEnabled: daemonUnifiedTerminalPin });
+    if (options.initialPrompt !== undefined && startingMode === 'remote' && !initialClaudeRemoteMetaState.claudeUnifiedTerminalEnabled) {
+        throw new Error('--prompt needs the Claude unified terminal in remote mode. Enable it in account settings, or start without --prompt.');
+    }
     const existingSessionId =
         typeof options.existingSessionId === 'string' && options.existingSessionId.trim().length > 0
             ? options.existingSessionId.trim()
@@ -320,7 +325,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         return;
     }
 
-    const pendingFirstInputCommitter = createPendingFirstInputCommitter();
+    const pendingFirstInputCommitter = createPendingFirstInputCommitter(process.env, { existingSession: Boolean(existingSessionId) });
 
     logger.infoFile('[CLAUDE_STARTUP] stage=backend_api_context_started');
     const { api, machineId } = await initializeBackendApiContext({
@@ -369,7 +374,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         options.modelUpdatedAt = initialModelUpdatedAt;
     }
 
-    const { state, metadata } = createSessionMetadata({
+    const { state, metadata: baseMetadata } = createSessionMetadata({
         flavor: 'claude',
         transcriptStorage: existingSessionId ? undefined : readSessionTranscriptStorage(),
         nativeAgentEnvironment: resolveClaudeConfigDirEnvOverlay(process.env),
@@ -384,6 +389,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         modelId: initialModelId,
         modelUpdatedAt: initialModelUpdatedAt,
     });
+
+    const metadata = pendingFirstInputCommitter.prepareNewSessionMetadata(baseMetadata);
 
     // Let the daemon track externally started terminal sessions immediately, even if
     // upstream session creation is delayed. A later report with the real session id
@@ -408,11 +415,14 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
 
         // Handle server unreachable case - run Claude locally with hot reconnection
         // Note: connectionState.notifyOffline() was already called by api.ts with error details
-            if (!response) {
+        if (!response) {
             if (initialClaudeRemoteMetaState.claudeUnifiedTerminalEnabled === true) {
                 await runClaudeLocalFastStart(credentials, options);
                 return;
                 }
+            if (options.initialPrompt !== undefined) {
+                throw new Error('--prompt cannot be confirmed by this offline Claude launcher while Happier is unreachable. Reconnect and retry, or start without --prompt and type the prompt in Claude.');
+            }
 
             const runtimeActivity = await createClaudeBackendRunRuntimeActivityLifecycle('unavailable');
             let offlineSessionId: string | null = null;
@@ -548,7 +558,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         } else {
             await applyStartupMetadataUpdateToSession({
                 session,
-                next: metadata,
+                next: baseMetadata,
                 nowMs: Date.now(),
                 permissionModeOverride: buildPermissionModeOverride({
                     permissionMode: explicitPermissionMode,
@@ -565,7 +575,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     } else {
         await applyStartupMetadataUpdateToSession({
             session,
-            next: metadata,
+            next: { ...baseMetadata, sessionRepositoryV1: metadata.sessionRepositoryV1 },
             nowMs: Date.now(),
             permissionModeOverride: buildPermissionModeOverride({
                 permissionMode: explicitPermissionMode,
@@ -704,12 +714,6 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     // Used by hook server to notify Session when Claude changes session ID
     let currentSession: import('./session').Session | null = null;
     let didPublishSessionModelsMetadata = false;
-    const resolveClaudeHelpProbeTimeoutMs = (): number => {
-        const raw = process.env.HAPPIER_CLAUDE_HELP_PROBE_TIMEOUT_MS;
-        const parsed = typeof raw === 'string' ? Number(raw) : Number.NaN;
-        if (Number.isFinite(parsed) && parsed > 0) return parsed;
-        return process.env.CI ? 3_000 : 1_500;
-    };
     const installedRuntimeCapabilities = await probeClaudeInstalledRuntimeCapabilities({
         cwd: workingDirectory,
         timeoutMs: resolveClaudeHelpProbeTimeoutMs(),
@@ -1374,6 +1378,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 });
             },
             claudeArgs: options.claudeArgs,
+            initialPrompt: options.initialPrompt,
             hookSettingsPath,
             hookPluginDir,
             statuslineForwarder: {
@@ -1568,12 +1573,6 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
             defaultSystemPromptText,
         });
         currentAppendSystemPromptSeeded = true;
-    };
-    const resolveClaudeHelpProbeTimeoutMs = (): number => {
-        const raw = process.env.HAPPIER_CLAUDE_HELP_PROBE_TIMEOUT_MS;
-        const parsed = typeof raw === 'string' ? Number(raw) : Number.NaN;
-        if (Number.isFinite(parsed) && parsed > 0) return parsed;
-        return process.env.CI ? 3_000 : 1_500;
     };
     const installedRuntimeCapabilities = await probeClaudeInstalledRuntimeCapabilities({
         cwd: workingDirectory,
@@ -2235,6 +2234,7 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
                         },
                         session: artifacts.deferredSession,
                         claudeArgs: options.claudeArgs,
+                        initialPrompt: options.initialPrompt,
                         hookSettingsPath,
                         hookPluginDir,
                         statuslineForwarder: artifacts.hookServer

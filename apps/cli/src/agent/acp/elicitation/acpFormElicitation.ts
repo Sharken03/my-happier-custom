@@ -36,7 +36,7 @@ const FREEFORM_COMPANION_SUFFIXES = ['__other', '_other'] as const;
 
 type ElicitationContentValue = string | boolean | readonly string[];
 
-type ChoiceOption = Readonly<{ label: string; value: string | boolean }>;
+type ChoiceOption = Readonly<{ label: string; value: string | boolean; description?: string }>;
 
 type QuestionBinding = Readonly<{
   key: string;
@@ -75,7 +75,11 @@ function readTitledOptions(raw: unknown): ChoiceOption[] | null {
   if (!Array.isArray(raw)) return null;
   return raw.map((entry) => {
     if (!isRecord(entry) || typeof entry.const !== 'string') unsupported('Elicitation option is not a titled string constant');
-    return { label: readNonBlank(entry.title) ?? entry.const, value: entry.const };
+    return {
+      label: readNonBlank(entry.title) ?? entry.const,
+      value: entry.const,
+      ...(typeof entry.description === 'string' ? { description: entry.description } : {}),
+    };
   });
 }
 
@@ -98,13 +102,43 @@ function readArrayChoices(property: Record<string, unknown>): ChoiceOption[] {
   return options;
 }
 
+const INDEXED_QUESTION_KEY = /^q\d+$/;
+
+/** agy `ask_question` sends `q1`, `q10`, `q2`… in lexical order; indexed keys are asked in numeric order. */
+function orderQuestionKeys(keys: readonly string[]): readonly string[] {
+  return keys.every((key) => INDEXED_QUESTION_KEY.test(key))
+    ? [...keys].sort((left, right) => Number(left.slice(1)) - Number(right.slice(1)))
+    : keys;
+}
+
 function isPlainTextProperty(property: unknown): property is Record<string, unknown> {
   return isRecord(property) && property.type === 'string' && readStringChoices(property) === null;
+}
+
+// Kimi uses indexed fields with short titles and concatenates the original questions in the form
+// message. Verify the match against the same tool call so multiline questions keep their boundaries.
+function readOriginalQuestionPrompts(
+  input: unknown,
+  properties: Record<string, unknown>,
+  message: unknown,
+): ReadonlyMap<string, string> | null {
+  if (!isRecord(input) || !Array.isArray(input.questions)) return null;
+  if (input.questions.length !== Object.keys(properties).length) return null;
+
+  const prompts = new Map<string, string>();
+  for (const [index, rawQuestion] of input.questions.entries()) {
+    const key = `q${index}`;
+    const prompt = isRecord(rawQuestion) ? readNonBlank(rawQuestion.question) : null;
+    if (!prompt || !Object.hasOwn(properties, key)) return null;
+    prompts.set(key, prompt);
+  }
+  return [...prompts.values()].join('\n') === message ? prompts : null;
 }
 
 export function projectAcpFormElicitation(
   params: Record<string, unknown>,
   boundSessionId: string | null,
+  toolCalls?: AcpExtensionHandlerContext['toolCalls'],
 ): AcpFormElicitationProjection {
   if (params.mode !== 'form') unsupported(`Unsupported elicitation mode: ${String(params.mode)}`);
   const sessionId = readNonBlank(params.sessionId);
@@ -113,6 +147,9 @@ export function projectAcpFormElicitation(
   const properties = isRecord(schema.properties) ? schema.properties : unsupported('Elicitation schema has no properties');
   const required = new Set(Array.isArray(schema.required) ? schema.required.filter((key): key is string => typeof key === 'string') : []);
   const header = readNonBlank(schema.title) ?? 'Question';
+  const toolCallId = readNonBlank(params.toolCallId);
+  const input = toolCallId ? toolCalls?.get(toolCallId)?.snapshot.rawInput : undefined;
+  const originalPrompts = readOriginalQuestionPrompts(input, properties, params.message);
 
   const companionKeyByOwner = new Map<string, string>();
   for (const key of Object.keys(properties)) {
@@ -128,10 +165,12 @@ export function projectAcpFormElicitation(
 
   const bindings: QuestionBinding[] = [];
   const questions: Array<Record<string, unknown>> = [];
-  for (const [key, rawProperty] of Object.entries(properties)) {
-    if (companionKeys.has(key)) continue;
+  for (const key of orderQuestionKeys(Object.keys(properties).filter((candidate) => !companionKeys.has(candidate)))) {
+    const rawProperty = properties[key];
     if (!isRecord(rawProperty)) unsupported(`Elicitation field ${key} is not a schema object`);
-    const questionText = readNonBlank(rawProperty.title) ?? readNonBlank(rawProperty.description) ?? key;
+    const title = readNonBlank(rawProperty.title);
+    const originalPrompt = originalPrompts?.get(key);
+    const questionText = originalPrompt ?? title ?? readNonBlank(rawProperty.description) ?? key;
     const freeformKey = companionKeyByOwner.get(key);
     const freeformProperty = freeformKey ? properties[freeformKey] as Record<string, unknown> : undefined;
     let binding: QuestionBinding;
@@ -158,10 +197,10 @@ export function projectAcpFormElicitation(
     const description = readNonBlank(rawProperty.description);
     questions.push({
       id: key,
-      header,
+      header: originalPrompt && title !== originalPrompt ? title ?? header : header,
       question: questionText,
       multiSelect: binding.kind === 'multi',
-      options: binding.options.map((option) => ({ label: option.label, description: option.label })),
+      options: binding.options.map((option) => ({ label: option.label, description: option.description ?? option.label })),
       ...(binding.kind === 'text'
         ? { freeform: { ...(description && description !== questionText ? { description } : {}), allowEmpty: !binding.required } }
         : freeformProperty
@@ -180,7 +219,7 @@ export function projectAcpFormElicitation(
   }
   return {
     sessionId,
-    toolCallId: readNonBlank(params.toolCallId),
+    toolCallId,
     askUserQuestionInput,
     bindings,
   };
@@ -250,7 +289,7 @@ export function buildAcpFormElicitationRegistration(
     handler: async (params, context): Promise<Record<string, unknown>> => {
       let projection: AcpFormElicitationProjection;
       try {
-        projection = projectAcpFormElicitation(params, context.sessionId);
+        projection = projectAcpFormElicitation(params, context.sessionId, context.toolCalls);
       } catch (error) {
         if (error instanceof AcpFormElicitationUnsupportedError) {
           logger.warn(`[ACP] Rejected ${context.agentName} elicitation: ${error.message}`);

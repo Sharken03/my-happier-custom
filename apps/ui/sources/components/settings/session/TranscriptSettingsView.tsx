@@ -68,6 +68,7 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
     const [transcriptToolCallsGroupOpenMode, setTranscriptToolCallsGroupOpenMode] = useSettingMutable('transcriptToolCallsGroupOpenMode');
     const [transcriptToolCallsGroupOpenModeWeb, setTranscriptToolCallsGroupOpenModeWeb] = useSettingMutable('transcriptToolCallsGroupOpenModeWeb');
     const [transcriptMessageTimestampDisplayMode, setTranscriptMessageTimestampDisplayMode] = useSettingMutable('transcriptMessageTimestampDisplayMode');
+    const [transcriptHideSuggestedRepliesAfterReply, setTranscriptHideSuggestedRepliesAfterReply] = useSettingMutable('transcriptHideSuggestedRepliesAfterReply');
     const [transcriptMessageSelectionEnabled, setTranscriptMessageSelectionEnabled] = useSettingMutable('transcriptMessageSelectionEnabled');
     const [transcriptMessageActionsCopyOnly, setTranscriptMessageActionsCopyOnly] = useSettingMutable('transcriptMessageActionsCopyOnly');
     const [composerWorkingQuillMarkEnabled, setComposerWorkingQuillMarkEnabled] = useSettingMutable('composerWorkingQuillMarkEnabled');
@@ -443,6 +444,15 @@ export const TranscriptSettingsView = React.memo(function TranscriptSettingsView
                     rightElement={<Switch value={transcriptUserBubbleNarrow === true} onValueChange={setTranscriptUserBubbleNarrow} />}
                     showChevron={false}
                     onPress={() => setTranscriptUserBubbleNarrow(!(transcriptUserBubbleNarrow === true))}
+                />
+                <Item
+                    testID="settings-session-transcript-hide-suggested-replies"
+                    title={t('settingsSession.transcript.hideSuggestedRepliesTitle')}
+                    subtitle={t('settingsSession.transcript.hideSuggestedRepliesSubtitle')}
+                    icon={<Icon name="chat-circle-dots" size={29} color={theme.colors.text.secondary} />}
+                    rightElement={<Switch value={transcriptHideSuggestedRepliesAfterReply !== false} onValueChange={setTranscriptHideSuggestedRepliesAfterReply} />}
+                    showChevron={false}
+                    onPress={() => setTranscriptHideSuggestedRepliesAfterReply(transcriptHideSuggestedRepliesAfterReply === false)}
                 />
             </ItemGroup>
 

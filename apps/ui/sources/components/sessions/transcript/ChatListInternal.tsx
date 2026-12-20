@@ -10,6 +10,7 @@ import type { Message } from '@/sync/domains/messages/messageTypes';
 import { sync, type SessionViewportAnchorSnapshot } from '@/sync/sync';
 import { useSessionCatchingUpNewer, useSessionTailContiguousBoundary } from '@/sync/store/hooks';
 import { useSessionScreenIsFocused } from '@/components/sessions/shell/useSessionScreenIsFocused';
+import { useSuggestedRepliesAnsweredResolver } from '@/components/sessions/transcript/suggestedReplies';
 import { useSessionActionFieldOptionsForRowHeight } from '@/components/sessions/actions/useSessionActionFieldOptions';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useTranscriptMotionConfig } from '@/components/sessions/transcript/motion/useTranscriptMotionConfig';
@@ -697,12 +698,22 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     const transcriptSharedImagesEnabled = useSetting('transcriptSharedImagesEnabled') !== false;
     const sessionThinkingDisplayMode = useSetting('sessionThinkingDisplayMode');
     const sessionThinkingInlineChrome = useSetting('sessionThinkingInlineChrome');
+    const rowFontScaleKey = resolveTranscriptRowPresentationKey({
+        chatFont: transcriptChatFont,
+        thinkingDisplayMode: sessionThinkingDisplayMode,
+        thinkingInlineChrome: sessionThinkingInlineChrome,
+        uiFontScale: transcriptUiFontScale,
+        wrapCodeBlocks: transcriptWrapCodeBlocks,
+        markdownRemoteImageHosts,
+        sharedImagesEnabled: transcriptSharedImagesEnabled,
+    });
     // F-4 (2026-08-11): the height-bearing half of the action-draft option resolution, so an
     // `action-draft` row's size key moves when a SYNCED settings push adds or removes one of its
     // chips while the row is offscreen. This hook is deliberately the narrow variant — one
     // `useSetting('backendEnabledByTargetKey')` subscription, no machine-capabilities snapshot — and
     // its result identity is keyed on the enabled-agent list, so it does not churn the transcript.
     const resolveActionDraftFieldOptions = useSessionActionFieldOptionsForRowHeight();
+    const resolveSuggestedRepliesAnswered = useSuggestedRepliesAnsweredResolver(props.sessionId);
     const [scrollPin, setScrollPin] = React.useState<TranscriptScrollPinState>(() => ({
         isPinned: resolveSessionEntryViewportState(readSessionViewportForEntry(props.sessionId)).shouldFollowBottom,
         newActivityCount: 0,
@@ -1190,14 +1201,17 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     // Tail-reset discontinuity floor: bounds the tail display to content contiguous with
     // the live tail while an older-page walk is filling a catch-up hole.
     const tailContiguousBoundary = useSessionTailContiguousBoundary(props.sessionId);
+    // Legend retains mounted row elements when their items and extraData stay the same.
     const transcriptListExtraData = React.useMemo(() => ({
         messagePins: props.messagePins,
         rollbackActionsByMessageId: props.rollbackActionsByMessageId,
+        rowFontScaleKey,
         selectionVersion: transcriptMessageSelection.selectionVersion,
         thinkingExpandedByMessageId,
     }), [
         props.messagePins,
         props.rollbackActionsByMessageId,
+        rowFontScaleKey,
         thinkingExpandedByMessageId,
         transcriptMessageSelection.selectionVersion,
     ]);
@@ -1257,6 +1271,8 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     const itemsPipeline = useTranscriptItemsPipeline({
         activeTargetWindowTargetRef,
         activeThinkingMessageId: props.activeThinkingMessageId,
+        rollbackActionsByMessageId: props.rollbackActionsByMessageId,
+        rollbackRanges: props.rollbackRanges,
         canonicalWindowedItemsRef,
         committedMessagesCount: props.committedMessagesCount,
         entrySliceWindow,
@@ -1278,16 +1294,9 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         rendererKind: mainTranscriptRendererSelection.renderer.kind,
         renderWindowIndexMapRef,
         resolveActionDraftFieldOptions,
+        resolveSuggestedRepliesAnswered,
         resolveThinkingExpanded,
-        rowFontScaleKey: resolveTranscriptRowPresentationKey({
-            chatFont: transcriptChatFont,
-            thinkingDisplayMode: sessionThinkingDisplayMode,
-            thinkingInlineChrome: sessionThinkingInlineChrome,
-            uiFontScale: transcriptUiFontScale,
-            wrapCodeBlocks: transcriptWrapCodeBlocks,
-            markdownRemoteImageHosts,
-            sharedImagesEnabled: transcriptSharedImagesEnabled,
-        }),
+        rowFontScaleKey,
         rowWidthBucket: listLayoutWidthBucket,
         sessionActive: props.sessionActive,
         sessionId: props.sessionId,

@@ -605,6 +605,42 @@ describe('createAcpRuntime (session models)', () => {
     ]);
   });
 
+  it('re-applies the session model after reattaching, since agents report their default model on load/resume', async () => {
+    const calls: string[] = [];
+    const backend = createFakeAcpRuntimeBackend({
+      async setSessionModel(_sessionId: string, modelId: string) {
+        calls.push(`model:${modelId}`);
+      },
+      async setSessionConfigOption(_sessionId: string, configId: string, value: unknown) {
+        calls.push(`config:${configId}:${String(value)}`);
+      },
+    });
+    backend.loadSessionWithReplayCapture = async (sessionId: string) => {
+      calls.push(`load:${sessionId}`);
+      return { sessionId, replay: [] };
+    };
+    const { session, getMetadata } = createSessionClientWithMetadata({
+      initialMetadata: {
+        ...createTestMetadata(),
+        modelOverrideV1: { v: 1, updatedAt: 11, modelId: 'claude-sonnet-5-5-low' },
+      } as Metadata,
+    });
+    const runtime = createAcpRuntime({
+      provider: 'agy',
+      directory: '/tmp',
+      session: { ...session, getMetadataSnapshot: getMetadata },
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+
+    await runtime.startOrLoad({ resumeId: 'ses_remote' });
+
+    expect(calls).toEqual(['load:ses_remote', 'config:model:claude-sonnet-5-5-low']);
+  });
+
   it('applies explicit startup model overrides before deferred pending queue drain', async () => {
     const calls: string[] = [];
     const backend = createFakeAcpRuntimeBackend({
@@ -651,6 +687,39 @@ describe('createAcpRuntime (session models)', () => {
       'config:model:composer-2.5[fast=true]',
       'drain',
     ]);
+  });
+
+  it('keeps a resumed session when the provider refuses its stored model, and stops a new one', async () => {
+    const backend = createFakeAcpRuntimeBackend({
+      async startSession() {
+        return { sessionId: 'sess_new' };
+      },
+      async setSessionConfigOption() {
+        throw new Error('model retired');
+      },
+    });
+    backend.loadSessionWithReplayCapture = async (sessionId: string) => ({ sessionId, replay: [] });
+    const notices: unknown[] = [];
+    const createRuntime = () => {
+      const { session } = createSessionClientWithMetadata({ initialMetadata: createTestMetadata() });
+      return createAcpRuntime({
+        provider: 'cursor',
+        directory: '/tmp',
+        session: Object.assign(session, { sendSessionEvent: (event: unknown) => { notices.push(event); } }),
+        messageBuffer: new MessageBuffer(),
+        mcpServers: {},
+        permissionHandler: createApprovedPermissionHandler(),
+        onThinkingChange: () => {},
+        ensureBackend: async () => backend,
+        startupOverrides: { model: { modelId: 'retired-model' } },
+      });
+    };
+
+    await expect(createRuntime().startOrLoad({ resumeId: 'ses_remote' })).resolves.toBe('ses_remote');
+    expect(notices).toEqual([
+      expect.objectContaining({ type: 'message', message: expect.stringContaining('retired-model') }),
+    ]);
+    await expect(createRuntime().startOrLoad()).rejects.toThrow('model retired');
   });
 
   it('rejects setSessionModel before the ACP runtime has started', async () => {

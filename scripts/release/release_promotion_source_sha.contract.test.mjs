@@ -9,6 +9,8 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createReleaseCliDryRunEnv, RELEASE_CLI_DRY_RUN_TIMEOUT_MS } from './releaseCliDryRunTestkit.mjs';
+import { evaluate } from './releaseConditionsTestkit.mjs';
+import { validateReleaseDispatch } from '../pipeline/release/validate-release-dispatch.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -280,55 +282,4 @@ test('new production release plans stay at an explicitly selected candidate afte
   git(work, ['commit', '--allow-empty', '-m', 'another merge']);
   git(work, ['push', 'origin', 'HEAD:refs/heads/dev']);
   assert.equal(plan(['--source-sha', candidate]).authorizedPromotionSourceSha, candidate);
-});
-
-test('both release snapshot paths bind issue eligibility to the cumulative candidate before promotion', async () => {
-  const single = parse(await readFile(resolve(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
-  const combined = parse(await readFile(resolve(repoRoot, '.github/workflows/release.yml'), 'utf8'));
-  const snapshot = single.jobs.snapshot_release_issues;
-  assert.ok(snapshot.needs.includes('release_preflight'));
-  const step = snapshot.steps.find((item) => item.id === 'snapshot');
-  assert.equal(step.env.CANDIDATE_SHA, '${{ needs.release_preflight.outputs.source_sha }}');
-  assert.equal(step.env.BASE_SHA, undefined);
-  for (const job of [snapshot, combined.jobs.snapshot_release_issues]) {
-    const run = job.steps.find((item) => item.id === 'snapshot').run;
-    for (const line of run.split('\n').filter((item) => item.includes('reconcile-issue-stage.mjs snapshot'))) {
-      assert.doesNotMatch(line, /--base-sha/);
-      assert.match(line, /--candidate-sha "\$CANDIDATE_SHA"/);
-    }
-  }
-});
-
-test('only development synchronization may retain a target already containing the release candidate', async () => {
-  const release = parse(await readFile(resolve(repoRoot, '.github/workflows/release-channel.yml'), 'utf8'));
-  const promote = parse(await readFile(resolve(repoRoot, '.github/workflows/promote-branch.yml'), 'utf8'));
-  assert.equal(release.jobs.sync_dev.with.preserve_target_descendant, true);
-  for (const job of [release.jobs.promote_main, release.jobs.promote_preview]) {
-    assert.notEqual(job.with.preserve_target_descendant, true);
-  }
-  assert.equal(promote.on.workflow_call.inputs.preserve_target_descendant.default, false);
-  const step = promote.jobs.promote.steps.find((item) => item.name === 'Promote branch (pipeline)');
-  assert.equal(step.env.INPUT_PRESERVE_TARGET_DESCENDANT, '${{ inputs.preserve_target_descendant == true }}');
-  assert.match(step.run, /--preserve-target-descendant/);
-});
-
-test('release workflow admits one authorized promotion-source SHA and passes it to both branch promotion paths', async () => {
-  const raw = await readFile(resolve(repoRoot, '.github', 'workflows', 'release.yml'), 'utf8');
-
-  assert.match(raw, /authorized_promotion_source_sha:\s*\n\s*description: "Safety — exact source branch SHA approved for promotion"/);
-  assert.match(raw, /hmaint_operation_id:\s*\n\s*description: "Safety — conductor operation ID; leave empty only for emergency direct manual dispatch"/);
-  assert.match(raw, /release_notes_id:\s*\n\s*description: "Release notes — Exact approved project release ID"/);
-  assert.match(raw, /AUTHORIZED_PROMOTION_SOURCE_SHA:\s*\$\{\{ inputs\.authorized_promotion_source_sha \}\}/);
-  assert.match(raw, /HMAINT_OPERATION_ID:\s*\$\{\{ inputs\.hmaint_operation_id \}\}/);
-  assert.match(raw, /RELEASE_NOTES_ID:\s*\$\{\{ inputs\.release_notes_id \}\}/);
-  assert.match(raw, /scripts\/pipeline\/release\/validate-release-dispatch\.mjs/);
-  assert.match(raw, /run-name:\s*\$\{\{ inputs\.hmaint_operation_id != '' && format\('RELEASE — Publish \(\{0\}, \{1\}\)', inputs\.hmaint_operation_id, inputs\.hmaint_attempt_id\) \|\| 'RELEASE — Publish \(manual\)' \}\}/);
-  const channelRaw = await readFile(resolve(repoRoot, '.github/workflows/release-channel.yml'), 'utf8');
-  assert.match(
-    channelRaw,
-    /Checkout authorized release planning source[\s\S]*?ref: \$\{\{ needs\.release_preflight\.outputs\.source_sha \}\}/,
-  );
-  assert.match(channelRaw, /promote_main:[\s\S]*?source_sha: \$\{\{[^\n]+\}\}/);
-  assert.match(channelRaw, /promote_preview:[\s\S]*?source_sha: \$\{\{[^\n]+\}\}/);
-  assert.match(channelRaw, /sync_dev:[\s\S]*?source_sha: \$\{\{ needs\.prepare_release_candidate\.outputs\.source_sha \}\}/);
 });

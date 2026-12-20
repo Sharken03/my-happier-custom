@@ -79,6 +79,10 @@ export interface CreateAcpBackendOptions {
   sessionModelAdapter?: AcpSessionModelAdapter;
   beforePrompt?: AcpBackendOptions['beforePrompt'];
   sessionModesEnabled?: AcpBackendOptions['sessionModesEnabled'];
+  isSessionModeAllowed?: AcpBackendOptions['isSessionModeAllowed'];
+  isWorkflowSessionMode?: AcpBackendOptions['isWorkflowSessionMode'];
+  resolveBuildSessionModeId?: AcpBackendOptions['resolveBuildSessionModeId'];
+  projectPlanReview?: AcpBackendOptions['projectPlanReview'];
   initialSessionModeId?: AcpBackendOptions['initialSessionModeId'];
 
   /** Configured-catalog policy for session/load. Undefined retains built-in provider behavior. */
@@ -133,6 +137,10 @@ export function createAcpBackend(options: CreateAcpBackendOptions): AcpBackend {
     sessionModelAdapter: options.sessionModelAdapter,
     beforePrompt: options.beforePrompt,
     sessionModesEnabled: options.sessionModesEnabled,
+    isSessionModeAllowed: options.isSessionModeAllowed,
+    isWorkflowSessionMode: options.isWorkflowSessionMode,
+    resolveBuildSessionModeId: options.resolveBuildSessionModeId,
+    projectPlanReview: options.projectPlanReview,
     initialSessionModeId: options.initialSessionModeId,
     declaredSessionLoadSupport: options.declaredSessionLoadSupport,
   };

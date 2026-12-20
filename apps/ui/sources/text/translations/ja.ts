@@ -706,7 +706,9 @@ export const ja: TranslationStructure = {
         switchToPlan: ({ plan }: { plan: string }) => `${plan} に切り替える`,
         planPricePerMonth: ({ price }: { price: string }) => `月額 ${price}`,
         billedMonthly: ({ days }: { days: number }) =>
-            `毎月の請求です。解約しても、履歴は ${days} 日間プランの上限のまま残り、その後は無料プランの上限が適用されます。`,
+            `毎月の請求で、解約するまで自動更新されます。解約しても、履歴は ${days} 日間プランの上限のまま残り、その後は無料プランの上限が適用されます。`,
+        termsOfUse: '利用規約',
+        termsOfUseEula: '利用規約 (EULA)',
         storePurchaseUnavailable: 'このアプリではまだプランを購入できません。',
         memberTitle: '現在のプラン',
         thankYouName: ({ name }: { name: string }) => `${name} さん、ありがとうございます。`,
@@ -824,7 +826,16 @@ export const ja: TranslationStructure = {
         thanksTitle: 'ありがとうございます。',
         thanksNumberLine: ({ number }: { number: string }) => `サポーター No. ${number}`,
         thanksBody: ({ number }: { number: string }) => `あなたはサポーター No. ${number} です。パックはずっとあなたのものです。`,
-        contributorThanksBody: ({ number }: { number: string }) => `あなたはコントリビューター No. ${number} です。マージされたプルリクエストでこのパスを獲得しました。ずっとあなたのものです。`,
+        contributorHeadline: 'Happier コントリビューター',
+        contributorBody: 'Happier を一緒に作ってくれてありがとう。マージされたプルリクエストで、この永久パスとすべての Supporter 特典を獲得しました：',
+        contributorPerkNumber: 'コントリビューター番号',
+        contributorPerkRing: 'シルバーのアバターリング',
+        contributorPerkIcons: '代替アプリアイコン',
+        contributorPerkListed: 'コントリビューターページ',
+        contributorPerkDiscord: 'Discord ロール',
+        contributorPerkExport: 'パスの書き出しと Wallet',
+        contributorRingTitle: 'コントリビューターリング',
+        viewContributorsPage: 'コントリビューターページを見る',
         thanksRingHint: '一緒に働く人には、あなたのアバターの周りに控えめなリングが表示されます。いつでもオフにできます。',
         done: '完了',
         creditsTitle: 'クレジット',
@@ -1505,6 +1516,11 @@ export const ja: TranslationStructure = {
     moreActions: "その他の操作",
     moreActionsHint: "追加の操作メニューを開きます",
     cancel: "キャンセル",
+    primaryModifierBypassWarning: {
+        title: '警告',
+        body: ({ modifier }: { modifier: string }) => `${modifier} を押しながらこのコントロールをクリックすると、確認がスキップされます。この確認はこのデバイスで一度だけ必要です。セッションの停止、メッセージの削除、メッセージの今すぐ送信に適用されます。`,
+        acknowledge: '了解',
+    },
     close: "閉じる",
     minimizeWindow: "ウィンドウを最小化",
     maximizeWindow: "ウィンドウを最大化",
@@ -3170,6 +3186,7 @@ localTailscale: {
       toggleSubtitleDefaultOn: "このサービスのアカウントのクォータとリセット時刻を表示します。",
       noticeTitle: "アカウントの状態について",
       noticeBody: "Google のアカウントサービスから使用量を読み取ります。Google はこれらのサービスへのサードパーティからのアクセスを公式にはサポートしていません。有効にするかどうかはご自身でご判断ください。",
+      devinNoticeBody: "使用量の上限を確認するため、Devin CLI のログイン認証情報を Devin のアカウントサービスに送信します。",
       learnMore: "詳細",
     },
     importAccounts: {
@@ -4222,6 +4239,7 @@ localTailscale: {
 
   settingsDesktop: {
     nativeTitleBarTitle: 'Windows のタイトルバーを使用',
+    windowControlsLoadFailed: 'ウィンドウ操作の設定を読み込めませんでした。',
     nativeTitleBarSubtitle: 'Windows 標準のウィンドウ枠と操作ボタンを表示します。',
     nativeTitleBarChangeFailed: 'タイトルバーを変更できませんでした。もう一度お試しください。',
     nativeTitleBarPersistenceFailed: 'タイトルバーの設定を読み込むか保存することができませんでした。設定をもう一度変更して再試行してください。',
@@ -5419,6 +5437,8 @@ localTailscale: {
       large: "大",
       xlarge: "特大",
       xxlarge: "超特大",
+      huge: "巨大",
+      giant: "最大",
     },
     itemDensity: "項目密度",
     itemDensityDescription: "アプリ全体でリスト行や設定項目の大きさを選択します",
@@ -7313,10 +7333,11 @@ localTailscale: {
         selectionTagsPromptMessage: 'タグはカンマで区切ってください。',
         selectionTagsPlaceholder: 'tag-ichi, tag-ni',
         selectionCancelA11yLabel: 'セッション選択をキャンセル',
-        selectionProgress: ({ completed, total }: { completed: number; total: number }) => `${completed} of ${total} complete`,
+        selectionProgress: ({ action, completed, total }: { action: string; completed: number; total: number }) => `${action} · ${completed}/${total}`,
         selectionCancelRunningA11yLabel: '選択したセッションの操作をキャンセル',
-        selectionResult: ({ succeeded, failed, skipped }: { succeeded: number; failed: number; skipped: number }) => `${succeeded} succeeded, ${failed} failed, ${skipped} skipped`,
-        selectionDismissResultA11yLabel: '選択したセッション操作の結果を閉じる',
+        selectionResult: ({ action, succeeded, failed, skipped, cancelled }: { action: string; succeeded: number; failed: number; skipped: number; cancelled: number }) => [action, ...[succeeded > 0 ? `完了 ${succeeded}` : null, failed > 0 ? `失敗 ${failed}` : null, skipped > 0 ? `スキップ ${skipped}` : null, cancelled > 0 ? `キャンセル ${cancelled}` : null].filter(Boolean)].join(' · '),
+        selectionStop: '停止',
+        selectionSelectFailed: '失敗したものを選択',
         selectionConfirm: ({ action, count }: { action: string; count: number }) => `${action} ${count} selected ${count === 1 ? 'session' : 'sessions'}?`,
         selectionConfirmA11yLabel: ({ action }: { action: string }) => `Confirm ${action}`,
         selectionMoveSheetSourceLabel: ({ count }: { count: number }) => `${count} selected ${count === 1 ? 'session' : 'sessions'}`,
@@ -7545,6 +7566,7 @@ localTailscale: {
     pendingRequests: "保留中のリクエスト",
     activity: "アクティビティ",
     thinking: "思考中",
+    thinkingGroupCount: ({ count }: { count: number }) => `思考 ×${count}`,
     thinkingSince: "思考開始時刻",
     thinkingLevel: "思考レベル",
     peerReportFrom: ({ name }: { name: string }) => `${name} からのレポート`,
@@ -7705,6 +7727,7 @@ localTailscale: {
       title: "権限モード",
       effectiveLabel: ({ label }: { label: string }) => `適用中: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `エージェントモード ${mode} がこの権限設定より優先されます。権限設定を使うにはモードの上書きを解除してください。`,
+      agentDefaultPermissions: ({ agent }: { agent: string }) => `デフォルトでは ${agent} の承認設定が使われます。`,
       default: "デフォルト",
       readOnly: "読み取り専用",
       acceptEdits: "編集を許可",
@@ -7903,6 +7926,9 @@ localTailscale: {
       more: ({ count }: { count: number }) => `+${count} 件`,
       elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}s`,
       unknownToolTitle: "ツール",
+      autoApproved: "自動承認",
+      autoReviewAsked: "自動レビューが確認を求めました",
+      autoReviewAskedNoRule: "確認: 一致する自動レビュールールがありません",
     },
     taskOutputView: {
       waitingForTask: "バックグラウンドタスクの完了を待っています。",
@@ -7911,6 +7937,7 @@ localTailscale: {
       stoppedCommandLabel: "停止したコマンド",
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
       backgroundNotice: "バックグラウンドに送りました。このステップは完了を待ちません。",
       commandDiffTitle: "生のコマンド",
       commandDiffHint:
@@ -8106,9 +8133,6 @@ localTailscale: {
       switchMode: "モードを切り替え",
       taskOutput: "タスクの出力",
       taskStop: "タスクを停止",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `ターミナル(cmd: ${cmd})`,
@@ -9401,6 +9425,8 @@ settingsSession: {
           neverTitle: "表示しない",
           neverSubtitle: "トランスクリプトメッセージの下のタイムスタンプを非表示にします。",
         },
+        hideSuggestedRepliesTitle: "返信後に提案された返信を隠す",
+        hideSuggestedRepliesSubtitle: "エージェントの返信ボタンは、その後にメッセージを送信すると消えます。オフにするとすべて表示されたままになります。",
         messageActions: {
           groupTitle: 'メッセージ操作',
           groupFooter: 'トランスクリプトでのメッセージ選択と転送操作を設定します。',
@@ -10277,6 +10303,8 @@ settingsSession: {
         },
       },
       conversationMode: "会話モード",
+      transcriptDelivery: "マイクを停止したとき",
+      transcriptDeliveryComposer: "メッセージ入力欄に挿入",
       conversationModeSubtitle:
         "セッションへ直接、またはメディエーターで明示的にコミット",
       conversation: {
@@ -10298,7 +10326,7 @@ settingsSession: {
           silenceTitle: "無音タイムアウト（ms）",
           minSpeechTitle: "最小発話（ms）",
           pushToTalkTitle: "プッシュ・トゥ・トーク",
-          pushToTalkSubtitle: "このプロバイダーは録音完了後に文字起こしします。送信するにはもう一度マイクをタップしてください。ハンズフリーにはデバイスまたはローカルニューラル音声認識を選択してください。",
+          pushToTalkSubtitle: "このプロバイダーは録音完了後に文字起こしします。録音を停止するにはもう一度マイクをタップしてください。ハンズフリーにはデバイスまたはローカルニューラル音声認識を選択してください。",
         },
         customBackendIdSubtitle: "カスタム backend ID を入力します。",
         searchBackendsPlaceholder: "backend を検索",
@@ -10690,6 +10718,12 @@ settingsSession: {
     crashReportsEnabled: "クラッシュレポートが共有されます",
     dangerZone: "危険ゾーン",
     logout: "ログアウト",
+    signOutEverywhere: "すべての場所でサインアウト",
+    signOutEverywhereSubtitle: "ほかのすべてのデバイスとコンピューターをサインアウトします。このデバイスはサインインしたままです。",
+    signOutEverywhereBody: "このコンピューターのHappier CLIを含め、ほかのすべてのスマートフォン、ブラウザー、コンピューターがサインアウトされ、再度サインインが必要になります。このデバイスはサインインしたままです。\n\nアカウントにシークレットキーがある場合は、先に保存してください。サインアウトされたデバイスからはキーが消えます。キーを持っている人は引き続きサインインできます。",
+    signOutEverywhereDone: "ほかのすべての場所でサインアウトしました",
+    signOutEverywhereDoneBody: "サインインしているのはこのデバイスだけです。",
+    signOutEverywhereFailed: "ほかのデバイスがサインアウトされたことを確認できませんでした。接続を確認して、もう一度お試しください。",
     logoutSubtitle: "サインアウトしてローカルデータを消去",
     logoutConfirm:
       "ログアウトしてもよろしいですか？シークレットキーのバックアップを取っていることを確認してください！",
@@ -10716,12 +10750,6 @@ settingsSession: {
     needsRestartMessage:
       "新しい言語設定を適用するにはアプリの再起動が必要です。",
     restartNow: "今すぐ再起動",
-  },
-
-  connectButton: {
-    authenticate: "ターミナルを認証",
-    authenticateWithUrlPaste: "URLペーストでターミナルを認証",
-    pasteAuthUrl: "ターミナルから認証URLを貼り付け",
   },
 
   updates: {
@@ -10829,7 +10857,7 @@ settingsSession: {
       checking: "確認中…",
       failedGeneric: "アップデートが完了しませんでした。もう一度お試しください。",
       remoteUnsupported: "このマシンはコマンドラインをリモートでアップデートできません。マシン上で直接アップデートしてください。",
-      archiveExpandedByteLimit: "ダウンロードしたランタイムは展開サイズの上限を超えています。Happierを更新してから再試行してください。",
+      archiveExpandedByteLimit: "ダウンロードしたランタイムは展開サイズの上限を超えています。",
       updateNotVerified: "アップデートは実行されましたが、バージョンが変わりませんでした。",
       rolledBackLocal: "アップデートを開始できなかったため、このコンピュータは以前のバージョンに戻りました。",
       smokeFailed: "新しいバージョンがこのコンピュータで動作しなかったため、変更はありません。",
@@ -11038,6 +11066,9 @@ settingsSession: {
       rpcTargetUnavailable: "このマシンでは Machine RPC が利用できません。",
       machineUnreachable: "マシンに到達できません。",
       disabled: "デーモン設定でターミナル機能が無効になっています。有効にしてデーモンを再起動してください。",
+      disabledLocally: "このアプリでは組み込みターミナルが無効になっています。項目が表示されていれば、設定 → 機能 で有効にしてください。",
+      disabledOnServer: "このサーバーでは組み込みターミナルを利用できません。サーバーの管理者に、対応しているか、有効になっているかを確認してください。",
+      disabledUnavailable: "組み込みターミナルはこの環境では利用できません。",
       notFound: "ターミナルセッションが見つかりません。再起動してみてください。",
       cwdDenied: "デーモンにはこの作業ディレクトリを使用する権限がありません。",
       spawnFailed: "ターミナルプロセスの起動に失敗しました。",
@@ -11088,6 +11119,7 @@ settingsSession: {
   },
 
   navigation: {
+      sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
     // Navigation titles and screen headers
     connectTerminal: "ターミナルを接続",
     linkNewDevice: "新しいデバイスをリンク",
@@ -11570,10 +11602,14 @@ settingsSession: {
       renameFailed: "マシン名の変更に失敗しました",
         actions: {
           removeMachine: "マシンを削除",
-          removeMachineSubtitle:
-            "このマシンの権限を取り消し、アカウントから削除します。",
-          removeMachineConfirmBody:
-            "このマシンからのアクセス（アクセスキーやオートメーション割り当てを含む）を取り消します。後でCLIから再度サインインして再接続できます。",
+          removeMachineSubtitle: "このコンピューターをサインアウトし、アカウントから削除します。",
+          removeMachineConfirmBody: "このコンピューターをアカウントからサインアウトし、アクセスキーとオートメーション割り当てを削除します。すでにダウンロードした内容は残ります。再び使うには、CLIからサインインしてください。",
+          removeMachineSubtitleStaysSignedIn: "このマシンを一覧から削除します。サインインしたままになります。",
+          removeMachineConfirmBodyStaysSignedIn: "このコンピューターを一覧から削除し、アクセスキーとオートメーション割り当てを削除します。サインアウトはされず、ここに再び表示されることがあります。サインアウトするには、先にそのコンピューターで \"happier auth logout\" を実行してください。",
+          removeMachineStillSignedIn: "まだサインインしています",
+          removeMachineReplacedBody: "このコンピューターは、このマシンを置き換えたマシンとしても一覧にあります。サインアウトするには、そのマシンも削除してください。",
+          removeMachineMaybeSignedIn: "このコンピューターはまだサインインしている可能性があります",
+          removeMachineUnknownBody: "一覧からは削除されましたが、どのサインインを使っているか特定できません。確実にするには、すべての場所でサインアウトしてください。ほかのすべてのスマートフォン、ブラウザー、コンピューターで再度サインインが必要になり、このデバイスはサインインしたままです。\n\nアカウントにシークレットキーがある場合は、先に保存してください。",
           removeMachineAlreadyRemoved:
             "このマシンはすでにアカウントから削除されています。",
         },
@@ -11689,6 +11725,7 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryStopped: "プロバイダーの復旧は停止しました。自動再試行は行われません",
         eventActionOpenLink: "リンクを開く",
         eventActionVerifyAccount: "アカウントを確認",
+        eventActionContinueWithHistory: "履歴を引き継いで続ける",
     runtimeConfigOutcomeAppliesBeforeNextMessage: "次のメッセージの前に適用されます",
     runtimeConfigOutcomeQueuedUntilReady: "準備が整うまでキューに入っています",
     runtimeConfigOutcomeAlreadySet: "設定済み",

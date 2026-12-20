@@ -147,6 +147,7 @@ const messageDisplayCommon = {
     transcriptStreamingPartialOutputEnabled: true,
     transcriptStreamingSettleDelayMs: 200,
     transcriptStreamingSmoothingEnabled: true,
+    transcriptHideSuggestedRepliesAfterReply: true,
     transcriptMessageSelectionEnabled: true,
     transcriptMessageActionsCopyOnly: false,
     transcriptMessageSendToSessionEnabled: false,

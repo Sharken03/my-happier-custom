@@ -7,16 +7,20 @@ import type { CanCallToolCallback, SDKAssistantMessage, SDKMessage, SDKResultMes
 import { createSubprocessStderrAppender, type BoundedTextFileAppender } from '@/agent/runtime/subprocessArtifacts';
 import { emitCanonicalTurnDiffTool } from '@/agent/runtime/emitCanonicalTurnDiffTool';
 import { ensureClaudeJsRuntimeExecutable } from '@/backends/claude/utils/ensureClaudeJsRuntimeExecutable';
+import { getDefaultClaudeCodePath } from '../sdk/utils';
+import { prepareClaudeSubprocessEnv } from '../spawn/buildClaudeSubprocessEnv';
+import { buildClaudeEffortCliArgs } from '../utils/claudeEffort';
+import { probeClaudeInstalledRuntimeCapabilities, resolveClaudeHelpProbeTimeoutMs } from '../sessionControls/probeClaudeInstalledRuntimeCapabilities';
 import { ClaudeTurnChangeTracker } from '../utils/ClaudeTurnChangeTracker';
 import { isClaudeExplicitDiffToolInput } from '../utils/isClaudeExplicitDiffToolInput';
-import { createClaudeSdkResultError } from './failure';
+import { createClaudeSdkResultFailure } from './failure';
 import type { AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
 import {
   createClaudeProviderActivityLedger,
   normalizeClaudeProviderTaskEvent,
 } from '@/backends/claude/providerActivity/createClaudeProviderActivityLedger';
-import { hasClaudeQueuedUserTurns, readClaudeResultUserMessageUuids } from '@/backends/claude/remote/resultTurnBoundary';
+import { hasClaudeQueuedUserTurns, isClaudeTaskNotificationResult, readClaudeResultUserMessageUuids } from '@/backends/claude/remote/resultTurnBoundary';
 
 /**
  * One prompt this backend sent, settled by Claude's own result attribution.
@@ -70,6 +74,7 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
     private readonly opts: Readonly<{
       cwd: string;
       modelId: string;
+      reasoningEffort?: string | null;
       permissionHandler: AcpPermissionHandler;
       settingsPath?: string;
       env?: NodeJS.ProcessEnv;
@@ -137,11 +142,23 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
       label: 'claude-sdk',
     });
     const runtimeExecutable = await ensureClaudeJsRuntimeExecutable();
+    const effortArgs = buildClaudeEffortCliArgs({ modelId: model, effort: this.opts.reasoningEffort });
+    const pathToClaudeCodeExecutable = effortArgs.length > 0 ? getDefaultClaudeCodePath() : undefined;
+    const supportsEffort = pathToClaudeCodeExecutable && (await probeClaudeInstalledRuntimeCapabilities({
+      cwd: this.opts.cwd,
+      processEnv: prepareClaudeSubprocessEnv({
+        baseEnv: process.env,
+        envOverlay: { ...this.env, HAPPIER_CLAUDE_PATH: pathToClaudeCodeExecutable },
+      }),
+      timeoutMs: resolveClaudeHelpProbeTimeoutMs(),
+    })).supportsEffort;
     const q = query({
       prompt: this.promptStream,
       options: {
         cwd: this.opts.cwd,
         model: model ?? undefined,
+        ...(pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable } : {}),
+        extraArgs: supportsEffort ? effortArgs : [],
         executable: runtimeExecutable,
         // Execution runs are noninteractive and their admitted permission mode is enforced by
         // canCallTool. Pin Claude's outer mode so an ambient bypass default cannot open a blocking
@@ -596,15 +613,15 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
       this.emitTokenCountTelemetry(result);
       this.claudeTurnPending = hasClaudeQueuedUserTurns(result);
 
-      // Claude names the prompts a result answers. Results of turns Claude ran on its own (task
-      // reports) and late results of earlier prompts name other prompts; only producers without
-      // attribution fall back to "the next result answers the pending prompt".
+      // Claude names the prompts a result answers. Older producers can omit the UUID;
+      // a known task reaction never supplies that fallback evidence.
       const pending = this.pendingTurn;
       const answeredUuids = readClaudeResultUserMessageUuids(result);
       const namesPending = pending !== null && answeredUuids.includes(pending.uuid);
-      const answersPending = pending !== null && !pending.answered && (namesPending || answeredUuids.length === 0);
+      const answersPending = pending !== null && !pending.answered
+        && (namesPending || (answeredUuids.length === 0 && !isClaudeTaskNotificationResult(result)));
 
-      if (result.subtype === 'success') {
+      if (result.subtype === 'success' && !result.is_error) {
         if (answersPending) pending.answered = true;
         this.settlePendingTurnIfAnswerComplete();
         this.emitIdleIfProviderBackgroundWorkComplete();
@@ -616,6 +633,7 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
         this.ignoreNextNonSuccessResult = false;
         if (!namesPending) return;
       }
+      const { error, detail } = createClaudeSdkResultFailure(result);
       // A failure in the turn answering this prompt, or in a turn Claude ran on its own while this
       // prompt waited for its background work, ends the prompt: that turn would carry the answer.
       if (pending && (answersPending || pending.answered)) {
@@ -623,9 +641,9 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
         this.pendingTurnCompletion = null;
         this.turnChangeTracker.resetTurn();
         this.suppressedExplicitDiffCallIds.clear();
-        pending.reject(createClaudeSdkResultError(result));
+        pending.reject(error);
       }
-      this.emit({ type: 'status', status: 'error', detail: String(result.subtype) });
+      this.emit({ type: 'status', status: 'error', detail });
       return;
     }
   }

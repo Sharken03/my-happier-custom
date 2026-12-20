@@ -1,3 +1,4 @@
+import { planGraph } from '../pipeline/release/release-graph.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
@@ -6,56 +7,30 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { evaluate } from './releaseConditionsTestkit.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-async function readEvidenceScript() {
-  const workflow = parse(await readFile(join(repoRoot, '.github', 'workflows', 'release-source-validation.yml'), 'utf8'));
-  const step = Object.values(workflow.jobs).flatMap((job) => job.steps ?? []).find((candidate) => candidate.id === 'evidence');
-  assert.ok(step?.run, 'expected the source-validation evidence step');
-  return step.run;
-}
+test('unsigned server preparation defers source contracts to the admitted finalize phase', () => {
+  const result = spawnSync(process.execPath, ['scripts/pipeline/release/publish-server-runtime.mjs', '--channel', 'preview', '--phase', 'build-candidate', '--run-contracts', 'false', '--check-installers', 'false', '--dry-run'], {
+    cwd: repoRoot, encoding: 'utf8', env: { ...process.env, GH_REPO: 'happier-dev/happier', GH_TOKEN: '', HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT: '', HAPPIER_RELEASE_PUBLISHED_VERSIONS_JSON: JSON.stringify({ github: {}, npm: {} }) },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /test:release:contracts/u);
+});
 
-async function runEvidence(env) {
-  const dir = await mkdtemp(join(tmpdir(), 'source-evidence-'));
-  try {
-    const output = join(dir, 'output');
-    const result = spawnSync('bash', ['-c', await readEvidenceScript()], {
-      env: {
-        PATH: process.env.PATH,
-        GITHUB_OUTPUT: output,
-        DRY_RUN: 'false',
-        SOURCE_PLAN_RESULT: 'success',
-        SOURCE_SHA: 'a'.repeat(40),
-        SOURCE_CONTRACTS_RESULT: 'success',
-        RUN_MYSQL: 'true',
-        RUN_PLATFORM: 'true',
-        RUN_TRUST_ROOTS: 'true',
-        TRUST_ROOTS_RESULT: 'success',
-        ...env,
-      },
-      encoding: 'utf8',
-    });
-    return result.status;
-  } finally {
-    await rm(dir, { recursive: true, force: true });
+test('one publisher phase admission rejects mixed unsigned, prepared, retry and resume requests before effects', async () => {
+  const { validatePublisherPhaseInputs } = await import('../pipeline/release/lib/release-arguments.mjs');
+  assert.equal(typeof validatePublisherPhaseInputs, 'function');
+  const exact = { authorizedSha: 'a'.repeat(40) };
+  for (const phase of [{}, { preparationOnly: true }, { preparedVersion: '0.2.0' }]) {
+    assert.doesNotThrow(() => validatePublisherPhaseInputs({ ...exact, ...phase }));
   }
-}
-
-test('a CI waiver accepts the source-only MySQL and platform gates it skips', async () => {
-  // Release run 45608053282: waive_ci skipped both jobs, then this projection required them.
-  assert.equal(await runEvidence({ WAIVE_CI: 'true', CI_RESULT: 'skipped', MYSQL_RESULT: 'skipped', PLATFORM_RESULT: 'skipped' }), 0);
-});
-
-test('without a waiver the selected MySQL and platform gates must succeed', async () => {
-  const passing = { WAIVE_CI: 'false', CI_RESULT: 'success', MYSQL_RESULT: 'success', PLATFORM_RESULT: 'success' };
-  assert.equal(await runEvidence(passing), 0);
-  assert.notEqual(await runEvidence({ ...passing, MYSQL_RESULT: 'skipped' }), 0);
-  assert.notEqual(await runEvidence({ ...passing, PLATFORM_RESULT: 'failure' }), 0);
-});
-
-test('a waiver still requires source contracts and selected trust roots', async () => {
-  const waived = { WAIVE_CI: 'true', CI_RESULT: 'skipped', MYSQL_RESULT: 'skipped', PLATFORM_RESULT: 'skipped' };
-  assert.notEqual(await runEvidence({ ...waived, SOURCE_CONTRACTS_RESULT: 'failure' }), 0);
-  assert.notEqual(await runEvidence({ ...waived, TRUST_ROOTS_RESULT: 'skipped' }), 0);
+  for (const phase of [{ preparationOnly: true }, { preparedVersion: '0.2.0' }]) {
+    for (const recovery of [{ retryVersion: '0.2.0' }, { resumeVersion: '0.2.0' }]) {
+      assert.throws(() => validatePublisherPhaseInputs({ ...exact, ...phase, ...recovery }), /mutually exclusive/);
+    }
+    for (const authorizedSha of ['', 'dev', 'A'.repeat(40)]) assert.throws(() => validatePublisherPhaseInputs({ ...phase, authorizedSha }), /authorized_sha/);
+  }
+  assert.throws(() => validatePublisherPhaseInputs({ ...exact, preparationOnly: true, preparedVersion: '0.2.0' }), /mutually exclusive/);
 });

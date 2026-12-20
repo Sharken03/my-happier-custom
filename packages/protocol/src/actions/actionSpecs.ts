@@ -586,7 +586,7 @@ const SessionHandoffInputSchema = lazySchema(() => z.object({
 }));
 
 const SessionSpawnTerminalInputSchema = lazySchema(() => z.object({
-  mode: z.enum(['plain', 'tmux', 'zellij', 'herdr', 'agent_manager', 'windows_terminal', 'windows_console']).optional(),
+  mode: z.enum(['plain', 'tmux', 'zellij', 'herdr', 'herdr_core', 'agent_manager', 'windows_terminal', 'windows_console']).optional(),
   tmux: z.object({
     sessionName: z.string().optional(),
     isolated: z.boolean().optional(),
@@ -2038,7 +2038,7 @@ export const ACTION_SPECS: readonly ActionSpec[] = Object.freeze([
     safety: 'safe',
     approval: APPROVAL_RESULT_REQUIRED,
     placements: ['voice_panel'],
-    bindings: { voiceClientToolName: 'listRecentPaths' },
+    bindings: { voiceClientToolName: 'listRecentPaths', mcpToolName: 'paths_list_recent' },
     examples: {
       voice: { argsExample: '{"limit":10}' },
     },
@@ -2067,7 +2067,7 @@ export const ACTION_SPECS: readonly ActionSpec[] = Object.freeze([
     safety: 'safe',
     approval: APPROVAL_RESULT_REQUIRED,
     placements: ['voice_panel'],
-    bindings: { voiceClientToolName: 'listMachines' },
+    bindings: { voiceClientToolName: 'listMachines', mcpToolName: 'machines_list' },
     examples: {
       voice: { argsExample: '{"limit":50}' },
     },

@@ -1,5 +1,120 @@
 # Changelog
 
+## Release 2026-12-16.1 - 2026-12-16
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": { "message": "Sign out other devices from Account settings on updated servers. Removing a known paired computer also ends its sign-in. Session search keeps focus, transcripts group adjacent thinking and show Claude file deliveries, and larger text works better. Update the CLI for more reliable Claude, Codex, OpenCode and Antigravity sessions and device-code sign-in. New mobile builds use runtime 0.2.16-native. Older builds cannot receive this update over the air." },
+  "appStore": { "whatsNew": "On updated servers, choose Sign out everywhere in Account settings to sign out other devices while staying signed in on this one. Removing a computer also ends its known paired sign-ins. Keep your secret key somewhere safe before signing out your devices.\n\nSession search keeps focus while you type. Transcripts group adjacent thinking, show files sent by Claude and load earlier messages while an agent is offline. Larger text works better in Sessions and transcripts.\n\nUpdate the CLI on your computers for more reliable Claude, Codex and OpenCode sessions. In scripts, start the default agent with happier --prompt instead of a bare prompt. This update requires a new mobile build on runtime 0.2.16-native." },
+  "playStore": { "whatsNew": "On updated servers, sign out other devices from Account settings or remove a computer to end its known paired sign-ins. Session search keeps focus. Transcripts group adjacent thinking, show Claude file deliveries and load older messages while the agent is offline. Larger text works better in Sessions and transcripts. This update requires a new mobile build on runtime 0.2.16-native." }
+}
+-->
+
+Sign out lost devices from Account settings, sign in to Codex and Copilot on a remote computer with a device code, and keep long sessions, transcripts and connected accounts in sync. The updated CLI makes Claude, Codex, OpenCode and Antigravity sessions start, recover and hand off more reliably.
+
+### Accounts and computers
+
+- **Sign out everywhere:** on an updated server, Account settings can end all your other Happier sign-ins and keep this device signed in. If your account has a secret key, save it first, then sign in again on each device you want to keep.
+- **Remove a lost computer:** removing a computer also ends the paired sign-ins the server can identify, including pairings made from that computer. The app tells you when it cannot identify the sign-in; use **Sign out everywhere** then, or for a computer you removed before the server was updated.
+- **Raw logs only with your consent:** a CLI bug report includes raw logs only if you choose to add them. Proxy passwords stay out of agent diagnostics.
+
+### Sessions and transcripts
+
+- **Keep searching while you type:** session search no longer loses keyboard focus, and bulk actions keep your selection. Session titles you set are preserved, and a failed session shows as failed even when a queued message is blocked.
+- **Read more of the transcript:** adjacent thinking messages open together, tool groups stay open across thinking rows, files sent by Claude appear in the transcript, and earlier messages can load while the agent is offline.
+- **Long sessions keep syncing:** a very long turn with many approvals no longer stops later replies and turn updates from being saved.
+- **Larger text works better** in Sessions and transcripts.
+- **Work with Markdown:** whole inline-code links are clickable, and on web and desktop you can double-click inline code to copy it. Formatted text follows the transcript's selection setting.
+- **Skip a confirmation when you mean it:** hold Ctrl (Cmd on macOS) while clicking to stop a session or remove a queued message. Deleting a session still asks.
+
+### Agents
+
+- **Sign in with a device code:** Codex and Copilot offer **Use device code**, so you can sign them in on a remote or headless computer from another device. Copilot sign-ins made through the GitHub CLI are recognized.
+- **Claude:** the CLI keeps Claude's own options intact, waits for evidence that the first turn started, and tells you when it could not confirm delivery. Permission and question screens from Claude Code 2.1.339 are recognized, interrupting and sending keeps its order, and transcripts keep syncing after you switch to the terminal.
+- **Codex:** a notice shows when Codex is reconnecting after a dropped stream, and attached sessions open without waiting. Large Codex downloads install correctly.
+- **OpenCode:** a turn can finish after a provider error it recovered from, the model list waits for the workspace's own models, and resuming respects your choice about importing history.
+- **Antigravity:** works with agy 1.5.25, including native fork and session lists for a folder. Usage is read through Antigravity's own command and applies only to the models it covers.
+- **Devin:** account usage meters are available, and your GitHub CLI setup is kept.
+- **Connected accounts stay usable:** standby accounts in a pool refresh expiring sign-ins earlier, exhausted sessions resume at the first reset that applies, and a manual usage refresh finishes with a clear result. Claude costs use the correct prices for newer models and cached prompts.
+- **Continue with history** is offered when the original conversation is confirmed gone.
+
+### CLI, desktop and web
+
+- **Start an unattended session explicitly:** in scripts, cron jobs and CI, use `happier --prompt "<text>"`, name the agent, or use `happier session create --prompt`. An unknown first word there now stops with an "Unknown command" message instead of starting a session. Typing a prompt at the terminal still works.
+- **Find machines and context:** `happier status` shows the active profile and home directory, `happier machine list --json` lists machines for scripts, and agents can look up machines and recent folders. `happier server add --yes` no longer asks questions, and session creation accepts a launch profile's display name.
+- **Claude MCP servers** are detected from Claude's user and project configuration. Importing them into the right workspace needs both the app and the CLI updated.
+- **Desktop window controls** stay available with the Windows title bar, with a retry when the window setting cannot be read.
+- **In the browser:** history entries use the session name, and voice works with Chrome 160's audio changes.
+
+### Updating and compatibility
+
+- **Versions:** app 0.2.29, CLI and Stack 0.2.28, server and server runner 0.2.29.
+- **New mobile build required:** install the new Android or iOS build to move from `0.2.15-native` to `0.2.16-native`. Older builds do not receive this release over the air. Store availability depends on review and processing.
+- **Android downloads:** the Play build targets Arm devices; the direct-download APK targets 64-bit Arm.
+- **Action needed for scripts:** if a script, cron job or CI step runs `happier "<prompt>"`, change it to `happier --prompt "<prompt>"` before updating its CLI.
+- **Web, desktop and computers:** reload the web app or install the updated desktop build, and update the CLI on each computer.
+- **Self-hosted servers:** upgrade with database migrations enabled; `20261214100000_add_account_sign_out` only adds to the database. Rely on sign-out only once every server instance is updated. If you roll back to the previous server image, keep the added tables, and note that the older server does not enforce the new sign-outs.
+
+Thank you to [@daxliniere](https://github.com/daxliniere), [@Chrisa142857](https://github.com/Chrisa142857), [@HeyImBG](https://github.com/HeyImBG), [@wangdong233](https://github.com/wangdong233), [@ravensorb](https://github.com/ravensorb), [@pingshengyanyuren-a11y](https://github.com/pingshengyanyuren-a11y), [@xPeiPeix](https://github.com/xPeiPeix), [@elibosley](https://github.com/elibosley), [@f-liva](https://github.com/f-liva), [@ArthurPierce23](https://github.com/ArthurPierce23), [@ed1pl1](https://github.com/ed1pl1), [@anhnt256](https://github.com/anhnt256), [@tengchuen-creator](https://github.com/tengchuen-creator) and [@Battlelamb](https://github.com/Battlelamb) for the features and fixes they contributed to this release.
+
+## Release 2026-12-06.1 - 2026-12-06
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": { "message": "Edit local voice dictation before sending, rename sessions from the header, and hide suggested replies after answering. Session lists, queued attachments, Markdown links and Android keyboard handling are improved. Update the CLI for Kimi planning, terminal hosts, Claude approvals and reliable turn completion. This release needs new mobile binaries on runtime 0.2.15-native; older runtimes do not receive this OTA. Preview is retired: switch to Stable or Dev." },
+  "appStore": { "whatsNew": "Choose whether local voice transcripts are sent immediately or inserted into the composer for editing. Rename a session by tapping its header title, and automatically hide suggested replies after you answer; you can change this in Transcript settings.\n\nSession lists finish loading across pages and discard superseded refresh results. Queued messages keep their attachments visible, and durable transcript updates reconcile with streamed text. Markdown links handle emphasis, ports, parentheses and trailing punctuation more accurately. Android fixes address transcript jumps on first tap and composer positioning as the keyboard settles.\n\nWith an updated CLI, Kimi 2.9.0 or newer supports planning, review choices and structured questions, with native permission modes. New terminal host choices include agent-manager and Herdr Core on supported machines. Claude approvals use its native prompt, Codex history recovers dates across linked rollouts, and session send --wait follows the specific turn it started.\n\nWhere Plans and Supporter are enabled, Contributor passes have clearer perks, their own ring treatment and a Contributors link. Purchase controls link to privacy and purchase terms.\n\nNew mobile binaries use runtime 0.2.15-native. Older runtimes need the new app build and do not receive this release over the air. Preview no longer receives updates; switch to Stable or Dev." },
+  "playStore": { "whatsNew": "Edit local voice dictation before sending, rename sessions from the header, and hide answered reply suggestions. Fixes session-list loading, queued attachments, Markdown links, Android first-tap jumps and keyboard positioning. Update CLI for Kimi planning, new terminal hosts, Claude approvals and turn completion. New native runtime 0.2.15-native requires the new app build. Preview is retired; switch to Stable or Dev." }
+}
+-->
+
+Edit local voice dictation before sending, manage sessions from their headers, and keep transcripts and session lists in sync. The updated CLI adds terminal-host choices and Kimi planning, and fixes Claude approvals, turn completion and update handling.
+
+### Voice and everyday controls
+
+- **Review local dictation before sending:** in local voice's direct-session mode, choose whether the transcript is sent or inserted into the composer. Composer delivery preserves an existing draft and waits for that session's composer to return when needed. Immediate sending remains the default.
+- **Hanging up stops local voice startup and pending input:** ending a call no longer allows a late recording completion or hands-free startup to continue the call. Buffered speech requests the next audio batch while the current batch plays and cancels unused requests on stop.
+- **Rename from the session header:** tap or click the title to open the existing rename dialog.
+- **Hide answered suggestions:** suggested reply buttons disappear after a later user text reply by default. Keep them visible through the new Transcript setting if you prefer.
+- **Switch sessions while typing:** recent-session shortcuts work in the composer. On Windows and Linux, Alt+Up/Down also switches sessions while typing; macOS Option+arrow retains text navigation inside the composer.
+
+### Session lists, transcripts and Markdown
+
+- **Finish loading sessions across pages:** deferred session hydration continues when another page is loaded, while superseded reads cannot overwrite a newer refresh or advance its cursor. Cursor repair reconciles previously loaded sessions before checkpointing.
+- **Queued attachments stay visible:** pending message rows display image and file metadata alongside the readable message instead of exposing the provider-facing attachment block.
+- **Streamed text reconciles with saved transcript segments:** durable updates refresh the corresponding segment rather than leaving stale streamed content behind.
+- **Markdown links preserve the surrounding text:** bare URLs work inside bold and italic text, in tables and with ports or balanced parentheses; trailing punctuation stays outside the link, and code spans remain literal.
+- **Android touch and keyboard fixes:** taking touch focus in selectable Markdown no longer scrolls the transcript away from the tapped point; composer lift tracks the settled keyboard frame.
+- **Read selected controls in dark mode:** selected and primary labels use the matching foreground colors.
+- **Terminal availability explains the actual cause:** a terminal disabled locally or by the server is distinguished from unavailable feature information, instead of blaming daemon connectivity.
+
+### Agents, approvals and terminal hosts
+
+- **Kimi planning and questions:** Kimi Code 2.9.0 or newer can expose Plan mode, plan review choices and structured questions. Permissions map to Kimi's native manual, Ask When Needed and Never Ask modes. Plan work uses manual approval, including continuation in the same turn; the selected Build approval mode returns before the next prompt. Older Kimi versions use the modes they advertise.
+- **Choose agent-manager as a terminal host:** use an account default or machine override on supported non-native-Windows machines. App-started sessions appear in agent-manager rows and use its private tmux server for control and attachment. The host must be installed and running.
+- **Use Herdr Core for Claude unified terminals:** select the separate `hc` runtime on macOS or Linux, with terminal attachment and control through its running core. This is distinct from the existing Herdr terminal app; start or update the core when Happier reports it unavailable or unsupported.
+- **Claude approvals follow the native prompt:** remote choices answer the active native permission screen. Workspace trust choices are offered only when the visible accept and reject entries can be identified; newer unwanted-prompt footers are recognized. External-import choices remain confirmable.
+- **Claude interrupt and replay fixes:** interrupt-and-send uses the queued prompt's native control, and app-origin prompts are recognized during native transcript replay. Execution runs that launch background agents wait for their results and Claude's final answer; a detached shell alone does not hold the answer open.
+- **Optional direct MCP delivery for Claude Code:** set `HAPPIER_CLAUDE_MCP_DIRECT_HTTP=1` on the CLI or daemon to deliver eligible HTTP/SSE MCP endpoints directly, including Happier's session-local tools server. This is off by default; endpoints that require the bridge continue using it. Organizations should review the scope of any loopback URL allowlist before enabling it.
+- **Track the correct turn:** `session send --wait` uses the sent message's turn evidence, including native Pi and Codex paths, rather than treating an unrelated idle signal as completion. Authentication failures end the wait. An older runner may not confirm a prompt handed to a Pi terminal; update that runner for the improved evidence.
+- **Recover first-input startup after reconnects:** the initial queued prompt follows the current session, retries transient admission failures and stops retrying on cancellation; startup can complete after the later admission succeeds.
+- **Codex history keeps linked dates:** native history lookup follows the bounded inherited rollout prefix when restoring timestamps.
+- **Accurate agent details:** OpenCode V2 usage recognizes the active model's identifier; ACP model changes appear in the transcript. Devin YOLO uses an advertised bypass or dangerous mode and reports when neither is available. Antigravity readiness accepts `agy.exe` on Windows. Automatic session naming ignores echoed Happier title instructions.
+
+### Updates, passes and self-hosting
+
+- **Know when an update needs a restart:** the CLI and app distinguish an installed managed CLI update from the version still running. Daemon restart checks compare the selected build, avoiding source-checkout restart loops and recognizing in-place built upgrades.
+- **Keep payloads used by live processes:** managed CLI cleanup retains versions still used by a process or open file. If file-use observation is unavailable, it retains older payloads with a warning instead of deleting them.
+- **Git diffs use a private index:** working-tree diff refreshes happen against a temporary copy, preserving the shared index and its content checks.
+- **Contributor passes are clearer:** where the optional Plans/Supporter surface is enabled, Contributor cards show their perks and a Contributors link, with a silver ring when there is no financial Supporter pass. Purchase controls link to privacy and the applicable terms; iOS uses Apple's standard EULA. This release does not enable Plans or Supporter.
+- **Preview is retired:** use Stable (recommended) or Dev for new updates. Managed preview CLI users can run `hprev self update --channel=stable` or `hprev self update --dev`; npm-installed users use `happier` with the same options. Server-runner users select `happier-server --channel stable` or `--channel dev`, preserve their server arguments and remove preview tag overrides. npm `next` stays frozen; Docker `:preview` follows the stable image from the next stable publication, while other preview artifacts remain frozen.
+
+### Updating and compatibility
+
+- **Versions:** app 0.2.28; CLI and Stack 0.2.27; server and server runner 0.2.28.
+- **New mobile build required:** native Markdown changes and the fixed runtime bump from `0.2.14-native` to `0.2.15-native` require new Android and iOS binaries. OTA targets the new runtime family; old binaries do not receive incompatible JavaScript. Availability depends on build, submission and store processing.
+- **Web and desktop rebuild:** reload the updated web app or install the updated desktop build. Update each machine's CLI/daemon for agent, host, delivery and updater fixes. New terminal hosts require the updated runner; existing hosts remain available.
+- **No new database migration in this range:** there is no schema or migration delta from stable server 0.2.27. New terminal metadata uses released wire enum values with additive host details, and extended defaults avoid older apps' closed-enum settings. Existing session and account data stay readable by those compatibility projections; live skew validation remains a release check.
+
 ## Release 2026-12-02.2 - 2026-12-02
 
 <!-- happier-release-note-projections:v1

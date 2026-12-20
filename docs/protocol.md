@@ -194,7 +194,8 @@ from this current-work projection.
 
 - `usage-report`
   - `{ key, sessionId?, tokens, cost }`
-  - Stores usage report and optionally emits `ephemeral` usage for the session.
+  - Stores a session report by account, session, and caller-supplied key and optionally emits `ephemeral` usage for the session.
+  - The development CLI uses a stable report key per live Claude inference when the assistant message supplies an inference ID. Repeated observations update the same report. Each report stays in its first receipt-time bucket. The relay continues to read older session-level reports as stored. Recovering a transcript does not reconstruct missing usage reports.
 
 - `machine-alive`
   - `{ machineId, time }`
@@ -358,6 +359,8 @@ The development UI supervises HTTP readiness separately from active sync socket 
 `decideMessageCatchUpPolicy` owns hosted transcript catch-up decisions. The existing defaults allow three incremental pages, with a separate large-gap threshold of 500 sequence positions and a long-offline threshold of 30 minutes. Those positions are not necessarily main-transcript rows. Large backlogs go directly to the latest page when following the live tail; history readers defer forward loading. An explicit reopen can probe one page even when the session hint appears current. Known deferred backlog remains authoritative when that hint is stale; a failed catch-up read retains that demand for retry.
 
 Latest-page catch-up merges rows into the retained cache and records omitted history through the existing tail-discontinuity owner. It does not clear cached history. The current viewport intent is checked again after asynchronous work: a reader who has scrolled away or entered a target window must not acquire a new live-tail display floor from the outstanding response. Forward-edge paging, target-window paging, and jump-to-bottom keep their existing distinct navigation responsibilities; visibility alone is not an instruction to jump to the bottom.
+
+The transcript reducer reconciles a live stream segment with its stored row by segment local ID. The first stored snapshot supplies the row's server ID and sequence while the existing bubble keeps its render identity. An older in-progress checkpoint can supply that ordering information while newer live text stays visible. A stored completion or interruption settles the preview even when its timestamp is older, and late live frames cannot reopen a settled segment.
 
 The shared message-page pipeline publishes coverage and received revisions only after decryption and application succeed. An unavailable encrypted row leaves the page retryable, rather than advancing past it. Realtime messages can arrive beyond a missing interval, so the deferred-transcript owner retains a gap floor independently of the highest observed message. A successful page acknowledges only the interval it covers; a successful latest snapshot transfers skipped history to the tail-discontinuity owner.
 

@@ -14,7 +14,7 @@ export type MessageAttachmentSummary = Readonly<{
     name: string;
     path: string;
     mimeType?: string;
-    sizeBytes: number;
+    sizeBytes?: number;
 }>;
 
 const stylesheet = StyleSheet.create((theme) => ({
@@ -134,6 +134,7 @@ export const AttachmentsMessageRow = React.memo(function AttachmentsMessageRow(p
     onOpenPath?: (path: string) => void;
     /** With a session id, a PDF chip on Android opens the system viewer instead of the file screen. */
     sessionId?: string;
+    canOpenPath?: (path: string) => boolean;
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
@@ -166,13 +167,14 @@ export const AttachmentsMessageRow = React.memo(function AttachmentsMessageRow(p
                         <>
                         <Icon name={resolveAttachmentIconName(a.mimeType)} size={14} color={theme.colors.text.secondary} />
                         <Text numberOfLines={1} style={styles.attachmentText}>{a.name}</Text>
-                        <Text style={styles.attachmentMeta}>{formatBytes(a.sizeBytes)}</Text>
+                        {a.sizeBytes === undefined ? null : <Text style={styles.attachmentMeta}>{formatBytes(a.sizeBytes)}</Text>}
                         </>
                     );
-                    return props.onOpenPath ? (
+                    return props.onOpenPath && (props.canOpenPath?.(a.path) ?? true) ? (
                         <Pressable
                             key={getMappingKey(`${a.path}:${a.name}`, index)}
                             onPress={() => props.onOpenPath?.(a.path)}
+                            accessibilityRole="button"
                             style={styles.attachmentChip}
                         >
                             {content}

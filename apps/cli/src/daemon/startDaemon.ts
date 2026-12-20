@@ -21,7 +21,7 @@ import {
 import { ApiClient, isMachineContentPublicKeyMismatchError } from '@/api/api';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
-import { reconcileRecoveredSessionMachineControl } from './sessions/reconcileRecoveredSessionMachineControl';
+import { createRecoveredSessionMachineControlReconciler } from './sessions/reconcileRecoveredSessionMachineControl';
 import { isRpcMethodNotAvailableError } from '@happier-dev/protocol/rpcErrors';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -51,7 +51,9 @@ import {
   SpawnSessionRunnerAcceptanceHooks,
 } from '@/rpc/handlers/registerSessionHandlers';
 import { resolveCanonicalCodexBackendMode } from '@/rpc/handlers/codexBackendMode';
-import { buildTrackedSpawnOptions, resolveDaemonTerminalPresentation } from '@/daemon/spawnHooks';
+import { admitHerdrCore } from '@/integrations/herdrCore/adapter';
+import { resolveHerdrCoreSocketPath } from '@/integrations/herdrCore/endpoint';
+import { buildTrackedSpawnOptions, isTerminalPresentationHostable, resolveDaemonTerminalPresentation } from '@/daemon/spawnHooks';
 import { logger } from '@/ui/logger';
 import { authAndSetupMachineIfNeeded } from '@/ui/auth';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -119,7 +121,8 @@ import {
 import { resolveDaemonOwnershipConflictExitCode } from '@/daemon/ownership/resolveDaemonOwnershipConflictExitCode';
 import { resolveDaemonServiceCliRuntimeFromEnv } from '@/daemon/service/cli';
 
-import { forceStopKnownDaemonPid, isDaemonRunningCurrentlyInstalledHappyVersion, resolveDaemonSpawnSessionByNonce, stopDaemon } from './controlClient';
+import { daemonInspectionMatchesInstalledHappyVersion, forceStopKnownDaemonPid, inspectDaemonRunningStateAndCleanupStaleState, resolveDaemonSpawnSessionByNonce, stopDaemon } from './controlClient';
+import { acquireDaemonStartupLock, getDaemonStartupOwnerVerificationFailure } from './startup/acquireDaemonStartupLock';
 import { createRuntimeAuthFailureReportIntake, startDaemonControlServer } from './controlServer';
 import { readBuiltInCatalogAgentIdFromBackendTarget, resolveTrackedSessionCatalogAgentId } from './sessions/resolveTrackedSessionCatalogAgentId';
 import { extractResumeIdFromCommand } from './sessions/extractResumeIdFromCommand';
@@ -192,7 +195,6 @@ import {
 import { startDaemonHeartbeatLoop } from './lifecycle/heartbeat';
 import { requestDaemonSelfRestartWithLockHandoff } from './lifecycle/requestDaemonSelfRestartWithLockHandoff';
 import { assertCurrentDaemonSelfRestartAuthorization } from './lifecycle/selfRestartAuthorization';
-import { resolveDaemonSelfRestartExpectedCliVersion } from './lifecycle/resolveDaemonSelfRestartExpectedCliVersion';
 import {
   readDaemonRestartVerifyPollMs,
   readDaemonRestartVerifyTimeoutMs,
@@ -264,6 +266,7 @@ import { serializeDaemonInitialGoalForEnv, HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY }
 import { resolveExistingSessionAttachContext } from './sessionEncryption/resolveExistingSessionAttachContext';
 import { resolveWaitForAuthConfig } from './startup/waitForAuthConfig';
 import { ensureSessionDirectory } from './startup/ensureSessionDirectory';
+import { isSameExistingDirectory } from '@/utils/path/normalizePathForComparison';
 import { waitForInitialCredentials } from './startup/waitForInitialCredentials';
 import { resolveDaemonDiagnosticSubsystemGates } from './startup/diagnosticSubsystemGates';
 import { createDaemonEventLoopStallMonitor } from './diagnostics/daemonEventLoopStallMonitor';
@@ -276,6 +279,7 @@ import { createSpawnConcurrencyGate } from './spawn/createSpawnConcurrencyGate';
 import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer } from './spawn/spawnRequestCoalescer';
 import { createDaemonSpawnAttemptRegistry } from './spawn/daemonSpawnAttemptRegistry';
 import { normalizeSpawnSessionDirectory } from '@/rpc/handlers/spawnSessionOptionsContract';
+import { readNonBlankDirectory } from '@/agent/runtime/resolveRequestedSessionDirectory';
 import { startAutomationWorker, type AutomationWorkerHandle } from './automation/automationWorker';
 import { startMemoryWorker, type MemoryWorkerHandle } from './memory/memoryWorker';
 import { createDaemonConnectivityCoordinator } from './connection/createDaemonConnectivityCoordinator';
@@ -1334,6 +1338,44 @@ function resolveCliSubcommandFromBackendTarget(target: BackendTargetRefV1 | unde
   return resolveAgentCliSubcommand(readBuiltInCatalogAgentIdFromBackendTarget(target));
 }
 
+function readTrackedRunnerWorkspace(tracked: TrackedSession): string | null {
+  return readNonBlankDirectory(tracked.spawnOptions?.directory)
+    ?? readNonBlankDirectory(tracked.happySessionMetadataFromLocalWebhook?.path);
+}
+
+async function validateExistingRunnerWorkspace(
+  options: SpawnSessionOptions,
+  tracked: TrackedSession | undefined,
+): Promise<Extract<SpawnSessionResult, { type: 'error' | 'requestToApproveDirectoryCreation' }> | null> {
+  if (options.approvedNewDirectoryCreation !== false) return null;
+  const checkedDirectory = await ensureSessionDirectory({ directory: options.directory, approvedNewDirectoryCreation: false });
+  if (!checkedDirectory.ok) return checkedDirectory.response;
+  if (options.attachMetadataIdentityPolicy !== 'replace_with_runtime_identity') return null;
+  const runningDirectory = tracked && readTrackedRunnerWorkspace(tracked);
+  if (runningDirectory && await isSameExistingDirectory(runningDirectory, options.directory)) return null;
+  return {
+    type: 'error',
+    errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+    errorMessage: 'This session is already running. Stop it and retry Resume to use the selected workspace.',
+  };
+}
+
+async function runRunnerAcceptanceHook(
+  accept: (() => Promise<void>) | undefined,
+): Promise<Extract<SpawnSessionResult, { type: 'error' }> | null> {
+  if (!accept) return null;
+  try {
+    await accept();
+    return null;
+  } catch (error) {
+    return {
+      type: 'error',
+      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+      errorMessage: `Failed to accept session runner: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
 async function refreshTrackedSessionsRuntimeSnapshot(params: Readonly<{
   sessionId: string;
   incomingOptions: SpawnSessionOptions;
@@ -1366,11 +1408,17 @@ async function refreshTrackedSessionsRuntimeSnapshot(params: Readonly<{
   }
 
   for (const trackedSession of trackedSessions) {
+    const trackedSpawnOptions = trackedSession.spawnOptions;
+    const runningDirectory = readTrackedRunnerWorkspace(trackedSession);
     const runtimeSnapshot = resolveSessionRuntimeSnapshot({
-      incomingOptions: params.incomingOptions,
+      incomingOptions: runningDirectory ? {
+        ...params.incomingOptions,
+        directory: runningDirectory,
+        approvedNewDirectoryCreation: trackedSpawnOptions?.approvedNewDirectoryCreation,
+      } : params.incomingOptions,
       persistedMetadata: attachContext.metadata,
       persistedVendorResumeId: attachContext.vendorResumeId,
-      trackedSpawnOptions: trackedSession.spawnOptions ?? null,
+      trackedSpawnOptions: trackedSpawnOptions ?? null,
       trackedVendorResumeId: trackedSession.vendorResumeId ?? null,
     });
     trackedSession.spawnOptions = runtimeSnapshot.spawnOptions;
@@ -1707,7 +1755,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       credentialsPath: configuration.privateKeyFile,
       refresh: () => reloadConfiguration(),
       readCredentials,
-      acquireDaemonLock: () => acquireDaemonLock(5, 200),
+      acquireDaemonLock: acquireDaemonStartupLock,
       releaseDaemonLock,
       resolvesWhenShutdownRequested,
       logger,
@@ -1779,11 +1827,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
     const metadataForRegistration: MachineMetadata = { ...initialMachineMetadata, host: preferredHost };
     let preflightMachineRegistration: Awaited<ReturnType<typeof ensureMachineRegistered>> | null = null;
 
-    const runningDaemonVersionMatches = await isDaemonRunningCurrentlyInstalledHappyVersion({
-      expectedMachineId: machineId,
-    });
+    const incumbent = await inspectDaemonRunningStateAndCleanupStaleState();
     const machinePreflightDecision = resolveStartDaemonMachinePreflightDecision({
-      runningDaemonVersionMatches,
+      incumbent,
+      runningDaemonVersionMatches: daemonInspectionMatchesInstalledHappyVersion(incumbent, { expectedMachineId: machineId }),
       startupSource,
     });
     if (machinePreflightDecision === 'stop_current_daemon') {
@@ -1791,7 +1838,14 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       await stopDaemon();
     } else if (machinePreflightDecision === 'skip_sync_preflight_for_self_restart') {
       logger.debug('[DAEMON RUN] Self-restart replacement detected matching daemon; skipping synchronous machine preflight and continuing takeover');
-    } else {
+    } else if (machinePreflightDecision === 'run_sync_preflight') {
+      if (incumbent.status === 'starting') {
+        const failure = await getDaemonStartupOwnerVerificationFailure();
+        if (failure) {
+          process.stderr.write(failure.message + '\n');
+          throw new Error(failure.message);
+        }
+      }
       preflightMachineRegistration = await ensureMachineRegistered({
         api,
         machineId,
@@ -1810,9 +1864,9 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       }
     }
 
-    // Acquire exclusive lock (proves daemon is running)
+    // Acquire exclusive local ownership before starting the daemon.
     if (!daemonLockHandle) {
-      daemonLockHandle = await acquireDaemonLock(5, 200);
+      daemonLockHandle = await acquireDaemonStartupLock();
     }
     if (!daemonLockHandle) {
       logger.debug('[DAEMON RUN] Daemon lock file already held, another daemon is running');
@@ -1864,6 +1918,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
         stop: () => void;
         pause: () => void;
         resume: () => void;
+        trigger?: () => void;
       }> | null = null;
       let connectedServiceQuotasCoordinator: ConnectedServiceQuotasCoordinator | null = null;
       let connectedServiceQuotaRuntime: ConnectedServiceQuotasCoordinator | null = null;
@@ -2112,8 +2167,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
 
         const resolveAcceptedExistingSessionStartup = async (
           sessionId: string,
-          requestedSpawnNonce: string | undefined,
-          backendTarget: BackendTargetRefV1,
+          options: SpawnSessionOptions,
+          acceptanceHooks: SpawnSessionRunnerAcceptanceHooks | undefined,
         ): Promise<SpawnSessionResult | null> => {
           const isPendingDaemonChild = (tracked: TrackedSession): boolean =>
             tracked.startedBy === 'daemon'
@@ -2128,13 +2183,19 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               if (!isPendingDaemonChild(tracked) || !matchesSession(tracked) || tracked.stopRequestedAtMs !== undefined) continue;
               const presence = await classifyTrackedSessionRunnerPresence({ tracked });
               // OS reads can overlap webhook completion, retirement or wrapper promotion.
-              if (presence !== 'present' || !isPendingDaemonChild(tracked) || !matchesSession(tracked)
-                || tracked.stopRequestedAtMs !== undefined) continue;
+              if (presence !== 'present') continue;
+              const refusal = await validateExistingRunnerWorkspace(options, tracked);
+              if (!isPendingDaemonChild(tracked) || !matchesSession(tracked) || tracked.stopRequestedAtMs !== undefined) continue;
+              if (refusal) return refusal;
+              if (acceptanceHooks?.onBeforeExistingRunnerAccepted) {
+                const acceptance = await acceptExistingRunner(sessionId, tracked, acceptanceHooks.onBeforeExistingRunnerAccepted);
+                if (acceptance.type === 'error') return acceptance;
+              }
               return {
                 type: 'success',
                 sessionId,
                 runnerAcceptance: resolveExistingRunnerAcceptance({
-                  requestedSpawnNonce,
+                  requestedSpawnNonce: options.spawnNonce,
                   trackedSpawnNonces: [tracked.spawnOptions?.spawnNonce],
                 }),
               };
@@ -2158,7 +2219,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             token: credentials.token,
             credentials,
             sessionId,
-            backendTarget,
+            backendTarget: options.backendTarget ?? { kind: 'builtInAgent', agentId: resolveCatalogAgentId(null) },
           });
           if (!attachContext.ok) {
             logger.warn('[DAEMON RUN] Unable to verify a pending fresh session owner', { sessionId, reason: attachContext.reason });
@@ -2407,6 +2468,43 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           });
         };
         const stopSessionInFlightBySessionId = new Map<string, Promise<StopSessionResult>>();
+        const acceptExistingRunner = async (
+          sessionId: string,
+          tracked: TrackedSession | undefined,
+          accept: NonNullable<SpawnSessionRunnerAcceptanceHooks['onBeforeExistingRunnerAccepted']>,
+        ): Promise<
+          { type: 'accepted'; tracked: TrackedSession | undefined } | Extract<SpawnSessionResult, { type: 'error' }>
+        > => {
+          const failure = await runRunnerAcceptanceHook(accept);
+          if (failure) return failure;
+
+          // The acceptance effect can outlast the runner. Confirm the same owner
+          // so an explicit Stop during takeover cannot be reported as a successful resume.
+          const runner = tracked && readTrackedSessionRunner(tracked);
+          const present = tracked
+            ? await classifyTrackedSessionRunnerPresence({ tracked }) === 'present'
+            : await isSessionRunnerActive(sessionId);
+          let current = tracked;
+          if (tracked && runner && pidToTrackedSession.get(tracked.pid) !== tracked) {
+            // The exit owner transfers the authenticated report's custody on launcher promotion.
+            const promoted = pidToTrackedSession.get(runner.pid);
+            current = runner.pid !== tracked.pid && tracked.reportMarkerCustody
+              && promoted?.reportMarkerCustody === tracked.reportMarkerCustody ? promoted : undefined;
+          }
+          const stillOwnsRunner = !tracked || (
+            current && runner && isTrackedSessionRunnerCurrent(current, runner)
+            && current.stopRequestedAtMs === undefined
+            && current.reportMarkerCustody?.retiring !== true
+          );
+          if (present && stillOwnsRunner && !stopSessionInFlightBySessionId.has(sessionId)) {
+            return { type: 'accepted', tracked: current };
+          }
+          return {
+            type: 'error',
+            errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+            errorMessage: 'The existing session runner stopped during takeover. Retry takeover to continue.',
+          };
+        };
         const completedStopSessionIds = new Set<string>();
         const physicallyRetiredTerminalAttachmentIdBySessionId = new Map<string, string>();
         let terminalHostAdaptersPromise: ReturnType<typeof createDefaultTerminalHostRegistry> | null = null;
@@ -2693,48 +2791,17 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
             });
           }
         }
-        const pendingSessionMachineAccessBindingIds = new Set(startupReattachResult.recoveredLiveSessionIds ?? []);
-        let sessionMachineAccessBindingReconcileInFlight: Promise<void> | null = null;
-        const reconcileSessionMachineAccessBindings = async (): Promise<void> => {
-          if (!apiMachineForSessions || pendingSessionMachineAccessBindingIds.size === 0) return;
-          if (sessionMachineAccessBindingReconcileInFlight) {
-            await sessionMachineAccessBindingReconcileInFlight;
-            if (!apiMachineForSessions || pendingSessionMachineAccessBindingIds.size === 0) return;
-          }
-
-          sessionMachineAccessBindingReconcileInFlight = (async () => {
-            const liveSessionsById = new Map<string, TrackedSession>();
-            for (const tracked of getCurrentChildren()) {
-              const sessionId = tracked.happySessionId?.trim();
-              if (sessionId) liveSessionsById.set(sessionId, tracked);
-            }
-            for (const sessionId of pendingSessionMachineAccessBindingIds) {
-              const tracked = liveSessionsById.get(sessionId);
-              if (!tracked) {
-                pendingSessionMachineAccessBindingIds.delete(sessionId);
-                continue;
-              }
-              try {
-                await reconcileRecoveredSessionMachineControl({
-                  credentials,
-                  sessionId,
-                  machineId,
-                  runnerPid: tracked.sessionRunnerPid ?? tracked.pid,
-                });
-                pendingSessionMachineAccessBindingIds.delete(sessionId);
-              } catch (error) {
-                logger.warn('[DAEMON RUN] Failed to reconcile recovered session machine control; will retry on reconnect', {
-                  sessionId,
-                  machineId,
-                  error: serializeAxiosErrorForLog(error),
-                });
-              }
-            }
-          })().finally(() => {
-            sessionMachineAccessBindingReconcileInFlight = null;
-          });
-          await sessionMachineAccessBindingReconcileInFlight;
-        };
+        const sessionMachineControlRecovery = createRecoveredSessionMachineControlReconciler({
+          credentials, machineId,
+          recoveredSessionIds: startupReattachResult.recoveredLiveSessionIds ?? [],
+          getLiveSessions: () => getCurrentChildren(),
+          isMachineReady: () => Boolean(apiMachineForSessions),
+          onError: (error, sessionId) => {
+            logger.warn('[DAEMON RUN] Failed to reconcile recovered session machine control; will retry on reconnect', {
+              sessionId, machineId, error: serializeAxiosErrorForLog(error),
+            });
+          },
+        });
         const orphanedDeadDaemonSessions = [...startupReattachResult.orphanedDeadDaemonSessions];
         const disconnectedTerminalHostCandidates = [...(startupReattachResult.disconnectedTerminalHostCandidates ?? [])];
         const unresolvedTerminalHostSessionIds = new Set(startupReattachResult.unresolvedTerminalHostSessionIds ?? []);
@@ -3146,7 +3213,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               return trackedResult;
             }
           }
-          const key = computeDaemonSpawnRequestKey(normalizedOptions);
+          const key = computeDaemonSpawnRequestKey(
+            normalizedOptions,
+            acceptanceHooks ? requestedSpawnNonce || randomUUID() : undefined,
+          );
           let transitionLaunch: ReturnType<typeof observeTransitionTargetSpawn>;
           return await spawnRequestCoalescer.run(key, async () => {
             if (typeof normalizedOptions.accountSettingsVersionHint === 'number') {
@@ -3231,13 +3301,15 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               }
               const acceptedExistingSessionStartup = await resolveAcceptedExistingSessionStartup(
                 normalizedExistingSessionId,
-                normalizedOptions.spawnNonce,
-                normalizedOptions.backendTarget ?? { kind: 'builtInAgent', agentId: resolveCatalogAgentId(null) },
+                normalizedOptions,
+                acceptanceHooks,
               );
               if (acceptedExistingSessionStartup) {
-                logger.debug('[DAEMON RUN] Rejoining accepted existing-session launch while its exact child awaits the session webhook', {
-                  sessionId: normalizedExistingSessionId,
-                });
+                if (acceptedExistingSessionStartup.type === 'success') {
+                  logger.debug('[DAEMON RUN] Rejoining accepted existing-session launch while its exact child awaits the session webhook', {
+                    sessionId: normalizedExistingSessionId,
+                  });
+                }
                 return acceptedExistingSessionStartup;
               }
               // Idempotency: a resume/attach request must never spawn a duplicate process.
@@ -3296,21 +3368,30 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   };
                 }
                 if (resumeDecisionAfterWait.action === 'adopt') {
+                  let trackedSessions = Array.from(pidToTrackedSession.values())
+                    .filter((tracked) => tracked.happySessionId === normalizedExistingSessionId);
+                  const tracked = trackedSessions.length === 1 ? trackedSessions[0] : undefined;
+                  const refusal = await validateExistingRunnerWorkspace(normalizedOptions, tracked);
+                  if (refusal) return refusal;
+                  if (acceptanceHooks?.onBeforeExistingRunnerAccepted) {
+                    const acceptance = await acceptExistingRunner(
+                      normalizedExistingSessionId, tracked, acceptanceHooks.onBeforeExistingRunnerAccepted,
+                    );
+                    if (acceptance.type === 'error') return acceptance;
+                    if (acceptance.tracked) trackedSessions = [acceptance.tracked];
+                  }
                   const runnerAcceptance = resolveExistingRunnerAcceptance({
                     requestedSpawnNonce: normalizedOptions.spawnNonce,
-                    trackedSpawnNonces: Array.from(pidToTrackedSession.values())
-                      .filter((tracked) => tracked.happySessionId === normalizedExistingSessionId)
-                      .map((tracked) => tracked.spawnOptions?.spawnNonce),
+                    trackedSpawnNonces: trackedSessions.map((tracked) => tracked.spawnOptions?.spawnNonce),
                   });
                   logger.debug(`[DAEMON RUN] Resume requested for ${normalizedExistingSessionId}, but session is already running`);
                   await refreshTrackedSessionsRuntimeSnapshot({
                     sessionId: normalizedExistingSessionId,
                     incomingOptions: normalizedOptions,
-                    trackedSessions: Array.from(pidToTrackedSession.values()),
+                    trackedSessions,
                     credentials,
                   });
-                  pendingSessionMachineAccessBindingIds.add(normalizedExistingSessionId);
-                  await reconcileSessionMachineAccessBindings();
+                  await sessionMachineControlRecovery.reconcileSession(normalizedExistingSessionId);
                   // Best-effort: wake the live runner's pending queue so a queued message is
                   // delivered promptly on resume. The RESULT is intentionally advisory only.
                   //
@@ -4043,18 +4124,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               logger.debug('[DAEMON RUN] tmux requested but tmux is not available; falling back to regular spawning');
             }
 
-            if (acceptanceHooks) {
-              try {
-                await acceptanceHooks.onBeforeRunnerLaunchAccepted();
-              } catch (error) {
-                cleanupSpawnResources();
-                await cleanupSessionAttachResources(error);
-                return {
-                  type: 'error',
-                  errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
-                  errorMessage: `Failed to accept handoff runner launch: ${error instanceof Error ? error.message : String(error)}`,
-                };
-              }
+            const acceptanceFailure = await runRunnerAcceptanceHook(acceptanceHooks?.onBeforeRunnerLaunchAccepted);
+            if (acceptanceFailure) {
+              cleanupSpawnResources();
+              await cleanupSessionAttachResources(new Error(acceptanceFailure.errorMessage));
+              return acceptanceFailure;
             }
 
             const liveRunnerSnapshotFingerprints = resolveLiveRunnerSnapshotFingerprints(getCurrentChildren());
@@ -4625,6 +4699,41 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   };
                 }
               };
+
+              if (selectedHost && terminalPresentation && !isTerminalPresentationHostable(selectedHost, terminalPresentation)) {
+                cleanupSpawnResources();
+                await cleanupSessionAttachResources(new Error('Terminal host cannot present this session'));
+                return {
+                  type: 'error',
+                  errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+                  errorMessage: 'Herdr Core hosts only Claude sessions that use the unified terminal. Choose another terminal host for this session, or, for a Claude session, turn on the Claude unified terminal.',
+                };
+              }
+
+              // The runner creates the herdr-core terminal after it starts; without a usable core the
+              // session would fail there, so refuse here with the setup reason instead.
+              if (selectedHost === 'herdr_core' && terminalPresentation?.kind === 'provider') {
+                try {
+                  await admitHerdrCore({
+                    // Resolve from the runner's environment: a session or profile environment can
+                    // name a different core than the daemon's own.
+                    socketPath: resolveHerdrCoreSocketPath({
+                      env: { ...sessionChildProcessEnv, ...extraEnvForChildWithMessage },
+                      cwd: resolvedDirectory,
+                    }),
+                    actionTimeoutMs: configuration.claudeUnifiedTerminalHostActionTimeoutMs,
+                  });
+                } catch (error) {
+                  cleanupSpawnResources();
+                  await cleanupSessionAttachResources(error);
+                  return {
+                    type: 'error',
+                    errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+                    errorMessage: error instanceof Error ? error.message : 'herdr-core is not available on this machine.',
+                    errorDetail: resolveTerminalHostUnavailableSpawnErrorDetail(error),
+                  };
+                }
+              }
 
               if ((terminalRequest.requested === 'zellij' || terminalRequest.requested === 'agent_manager')
                 && terminalPresentation?.kind === 'runner') {
@@ -7726,14 +7835,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
     // - callers can reach `/ping` even if machine registration is slow/unavailable.
     //
     // Note: the presence of daemon.state.json does NOT imply that machine sync is ready.
-    const daemonStateCliVersion = resolveDaemonSelfRestartExpectedCliVersion({
-      currentCliVersion: packageJson.version,
-    });
     const fileState: DaemonLocallyPersistedState = {
       pid: process.pid,
       httpPort: controlPort,
       startedAt: Date.now(),
-      startedWithCliVersion: daemonStateCliVersion,
+      startedWithCliVersion: packageJson.version,
       startedWithPublicReleaseChannel: getReleaseRingCatalogEntry(configuration.publicReleaseRing).publicLabel,
       runtimeId,
       ...(selfRestartCorrelationId ? { selfRestartCorrelationId } : {}),
@@ -7782,7 +7888,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           pid: process.pid,
           httpPort: controlPort,
           startedAt: Date.now(),
-          startedWithCliVersion: daemonStateCliVersion,
+          startedWithCliVersion: packageJson.version,
           daemonPendingSessionActivationSupported: true,
         };
 
@@ -7884,6 +7990,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
       };
       const refreshStartup = startConnectedServiceRefreshStartup({
         resolveProjectedCredentialHealth,
+        projectedPoolProfilesProvider: () => latestConnectedServiceProjectionSnapshot?.listAccountPoolOauthProfiles() ?? [],
         env: process.env,
         api,
         credentials,
@@ -8117,6 +8224,13 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               runtimeQuotaSnapshots: connectedServiceRuntimeQuotaSnapshots,
               accountUsageStore: providerAccountUsageStore,
               accountUsagePersistence: providerAccountUsagePersistence,
+              listNativeUsageSessions: () => getCurrentChildren().flatMap((tracked) => tracked.happySessionId ? [{
+                sessionId: tracked.happySessionId,
+                agentId: resolveTrackedSessionCatalogAgentId(tracked),
+                environmentVariables: tracked.spawnOptions?.environmentVariables,
+              }] : []),
+              publishAccountUsageRecordId: async ({ sessionId, recordId }) =>
+                await publishProviderAccountUsageRecordIdToSessionMetadata({ credentials, sessionId, recordId }),
               credentialRefreshWindowMs: quotaCredentialRefreshWindowMs,
               machineIdProvider: () => machineId,
               ownerIdProvider: () => `${machineId}:${runtimeId}`,
@@ -8770,7 +8884,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 }, keptDueAtMs);
             apiMachine = connectedApiMachine;
             apiMachineForSessions = connectedApiMachine;
-            await reconcileSessionMachineAccessBindings();
+            // The existing onConnect recovery runs after the machine socket and heartbeat start.
 
             // Set RPC handlers
             if (diagnosticSubsystemGates.disableAutomationWorker) {
@@ -8802,6 +8916,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   error: serializeAxiosErrorForLog(error),
                 });
               });
+              const wakeNativeUsageRefresh = () => {
+                connectedServiceQuotasCoordinator?.requestNativeUsageRefresh();
+                connectedServiceQuotasLoopHandle?.wake();
+              };
+              connectedApiMachine.onProviderAccountUsageRefreshRequested(wakeNativeUsageRefresh);
               connectedApiMachine.onConnectedServicesProjectionChange((notification) => {
                 const reconciliation = connectedServiceGenerationReconciliationTail.then(async () => {
                   notification.signal.throwIfAborted();
@@ -8823,6 +8942,13 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     connectedServiceProjectionEpoch += 1;
                   }
                   latestConnectedServiceProjectionSnapshot = projectionSnapshot;
+                  if (
+                    isInitialProjection
+                    || projectionDelta.changedGroupScopes.length > 0
+                    || projectionDelta.changedCredentialBoundaries.length > 0
+                  ) {
+                    connectedServiceRefreshLoopHandle?.trigger?.();
+                  }
                   if (isInitialProjection || projectionDelta.changedCredentialBoundaries.length > 0) {
                     const readyCredentials = isInitialProjection
                       ? projectionSnapshot.credentials
@@ -8879,6 +9005,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                       executionAuthority: notification.executionAuthority,
                       signal: notification.signal,
                     });
+                    if (connectedServiceRefreshCoordinator) {
+                      await connectedServiceRefreshCoordinator.handleProjectedCredentialBoundariesChanged(
+                        projectionDelta.changedCredentialBoundaries,
+                      );
+                    }
                   }
                   notification.signal.throwIfAborted();
                   // The global changed-scope owners just reconciled every currently registered
@@ -9147,7 +9278,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   {
                     name: 'connectedServiceQuotasLoop',
                     pause: () => connectedServiceQuotasLoopHandle?.pause(),
-                    resume: () => connectedServiceQuotasLoopHandle?.resume(),
+                    resume: () => {
+                      wakeNativeUsageRefresh();
+                      connectedServiceQuotasLoopHandle?.resume();
+                    },
                   },
                   ...(connectedServiceRefreshLoopHandle
                     ? [{
@@ -9191,7 +9325,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 onConnect: async () => {
                   if (shutdownInitiated) return;
 
-                  await reconcileSessionMachineAccessBindings();
+                  await sessionMachineControlRecovery.reconcilePending();
 
                   await recoverPendingSessionActivations({
                     token: credentials.token,

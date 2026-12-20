@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import {
   MOBILE_STORE_SUBMIT_ENVIRONMENT_CHOICES,
+  MOBILE_RELEASE_PROFILES,
   formatMobileReleaseEnvironment,
   normalizeMobileReleaseEnvironment,
   assertMobileReleaseEnvironmentActive,
@@ -15,6 +16,7 @@ import {
 } from './mobile-release-environments.mjs';
 import { createSignedReleaseAssetEnvelope } from '../release/lib/signed-asset-envelope.mjs';
 import { buildRollingAssetPlan } from '../github/rolling-release-asset-plan.mjs';
+import { readCompletedNativeFingerprint, nativeFingerprintAssetName } from './released-native-fingerprint.mjs';
 
 function fail(message) {
   console.error(message);
@@ -161,6 +163,9 @@ function publishGitHubRelease(input) {
       clobber,
       '--prune-assets',
       pruneAssets,
+      // The rolling mobile release is shared with TestFlight baselines.
+      '--preserve-assets',
+      MOBILE_RELEASE_PROFILES.map(profile => nativeFingerprintAssetName({ platform: 'ios', profile })).join('\n'),
       `--release-message=${input.releaseMessage}`,
       ...(input.opts.dryRun ? ['--dry-run'] : []),
     ],
@@ -218,6 +223,7 @@ async function main() {
     options: {
       environment: { type: 'string' },
       'apk-path': { type: 'string' },
+      'build-json': { type: 'string', default: '' },
       version: { type: 'string', default: '' },
       'retry-version': { type: 'string', default: '' },
       'target-sha': { type: 'string' },
@@ -299,8 +305,17 @@ async function main() {
     fail(`Missing apk at ${apkAbs}`);
   }
 
+  const buildJson = String(values['build-json'] ?? '').trim();
+  let fingerprintAssetPath = '';
+  if (buildJson) {
+    const metadata = readCompletedNativeFingerprint({ environment, platform: 'android', buildJson, repoRoot });
+    fingerprintAssetPath = path.join(path.dirname(apkAbs), nativeFingerprintAssetName(metadata));
+    if (!dryRun) fs.writeFileSync(fingerprintAssetPath, `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
+  }
+
   if (environment === 'production' && immutableReleaseMeta) {
     const assetPaths = immutableEnvelopeAssetPaths({ apkAbs, appVersion });
+    if (fingerprintAssetPath) assetPaths.splice(1, 0, fingerprintAssetPath);
     ensureMinisign(repoRoot, opts);
     if (opts.dryRun) {
       console.log(`[dry-run] sign immutable APK envelope ${assetPaths.slice(1).map((asset) => path.basename(asset)).join(', ')}`);
@@ -309,7 +324,7 @@ async function main() {
         assetsDir: path.dirname(apkAbs),
         product: 'happier-ui-mobile',
         version: appVersion,
-        assetNames: [path.basename(apkAbs)],
+        assetNames: [apkAbs, ...(fingerprintAssetPath ? [fingerprintAssetPath] : [])].map(asset => path.basename(asset)),
         trustedComment: `happier-ui-mobile ${appVersion} production`,
       });
     }
@@ -348,6 +363,10 @@ async function main() {
     assetPaths: rollingAssetPaths,
     releaseMessage,
   });
+  if (fingerprintAssetPath) {
+    const repo = String(process.env.GH_REPO ?? process.env.GITHUB_REPOSITORY ?? '').trim();
+    run(opts, 'gh', ['release', 'upload', releaseMeta.tag, fingerprintAssetPath, '--clobber', ...(repo ? ['--repo', repo] : [])], { cwd: repoRoot });
+  }
 }
 
 main().catch((error) => {

@@ -2,6 +2,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execFileSync, spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
 
@@ -16,6 +17,7 @@ import { shouldStageRepoForEasLocalBuild } from './should-stage-eas-local-build-
 import { withEasGitCaseSensitiveEnv } from './eas-git-case-sensitive-env.mjs';
 import { resolveEasBuildProfileEnv } from './resolve-eas-build-profile-env.mjs';
 import { generateProjectFingerprintHash } from './project-fingerprint.mjs';
+import { readReleasedNativeFingerprint } from './released-native-fingerprint.mjs';
 import { normalizeInteractiveOverride, resolveExpoInteractivity } from './resolve-expo-interactivity.mjs';
 import { parseEasJsonCommandOutput } from './parse-eas-json-command-output.mjs';
 import { applyExpoWebModalEnv } from './expoWebModalEnv.mjs';
@@ -737,6 +739,26 @@ async function main() {
       fail('--artifact-out is required when --build-mode local');
     }
 
+    let admittedFingerprintHash = '';
+    if (fingerprintMode === 'if-changed') {
+      admittedFingerprintHash = await generateCurrentProjectFingerprintHash({ opts, uiDir, platform, profile, env: easCommandEnv });
+      const environment = normalizeMobileReleaseEnvironment(profileAppEnv);
+      const previous = !dryRun && environment ? readReleasedNativeFingerprint({
+        environment, platform, profile,
+        capture: (command, args) => run(opts, command, args, {
+          cwd: repoRoot, env: { ...process.env, GH_REPO: process.env.GH_REPO || process.env.GITHUB_REPOSITORY || '' }, stdio: 'pipe',
+        }),
+      }) : null;
+      const runtimeVersion = resolveMobileRuntimeVersion(profileAppEnv, admittedFingerprintHash);
+      const changed = !previous || previous.fingerprintHash !== admittedFingerprintHash || previous.runtimeVersion !== runtimeVersion;
+      console.log(`[pipeline] expo native fingerprint: platform=${platform} profile=${profile} current=${admittedFingerprintHash} previous=${previous?.fingerprintHash ?? '<none>'} changed=${changed}`);
+      if (!changed) {
+        writeJson(outPath, { mode: 'local', platform, profile, fingerprintMode, skipped: true,
+          reason: 'fingerprint unchanged (no native build needed)', fingerprintHash: admittedFingerprintHash, runtimeVersion });
+        return;
+      }
+    }
+
 	    if (localRuntime === 'dagger') {
 	      if (platform !== 'android') {
 	        fail("--local-runtime dagger is currently supported only for --platform android.");
@@ -875,7 +897,7 @@ async function main() {
         );
       }
     }
-    const canonicalFingerprintHash = await generateCurrentProjectFingerprintHash({
+    const canonicalFingerprintHash = admittedFingerprintHash || await generateCurrentProjectFingerprintHash({
       opts,
       uiDir,
       easCliVersion,
@@ -979,6 +1001,8 @@ async function main() {
       platform,
       profile,
       artifactPath: absOut,
+      fingerprintHash: canonicalFingerprintHash,
+      runtimeVersion: buildEnv.HAPPIER_EXPO_RUNTIME_VERSION,
     });
 
     return;

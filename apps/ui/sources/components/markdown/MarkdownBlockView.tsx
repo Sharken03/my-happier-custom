@@ -24,6 +24,13 @@ export type Option = {
 
 export type OptionLongPressHandler = (option: Option) => boolean | void | Promise<boolean | void>;
 
+/**
+ * Lets the host frame a message's interactive option buttons, for example to collapse them once the
+ * user has answered. Read-only option lists (no `onOptionPress`) are never framed.
+ */
+export type MarkdownInteractiveOptionsFrame = (options: React.ReactNode) => React.ReactNode;
+export const MarkdownInteractiveOptionsFrameContext = React.createContext<MarkdownInteractiveOptionsFrame | null>(null);
+
 type MarkdownBlockViewProps = {
     block: MarkdownBlock;
     first: boolean;
@@ -107,7 +114,7 @@ function RenderTextBlock(props: { spans: MarkdownSpan[], first: boolean, last: b
                 baseStyle={baseStyle}
                 onLinkPress={props.onLinkPress}
                 variant={props.variant}
-                inlineTextSelectable={false}
+                parentTextSelectable={props.selectable}
                 streamingReveal={props.streamingReveal}
                 streamingRevealPreset={props.streamingRevealPreset}
             />
@@ -125,7 +132,7 @@ function RenderHeaderBlock(props: { level: 1 | 2 | 3 | 4 | 5 | 6, spans: Markdow
                 baseStyle={headerStyle}
                 onLinkPress={props.onLinkPress}
                 variant={props.variant}
-                inlineTextSelectable={false}
+                parentTextSelectable={props.selectable}
                 streamingReveal={props.streamingReveal}
                 streamingRevealPreset={props.streamingRevealPreset}
             />
@@ -147,7 +154,7 @@ function RenderListBlock(props: { items: { depth: number, spans: MarkdownSpan[] 
                                 baseStyle={listStyle}
                                 onLinkPress={props.onLinkPress}
                                 variant={props.variant}
-                                inlineTextSelectable={false}
+                                parentTextSelectable={props.selectable}
                                 streamingReveal={props.streamingReveal}
                                 streamingRevealPreset={props.streamingRevealPreset}
                             />
@@ -173,7 +180,7 @@ function RenderNumberedListBlock(props: { items: { depth: number, number: number
                                 baseStyle={listStyle}
                                 onLinkPress={props.onLinkPress}
                                 variant={props.variant}
-                                inlineTextSelectable={false}
+                                parentTextSelectable={props.selectable}
                                 streamingReveal={props.streamingReveal}
                                 streamingRevealPreset={props.streamingRevealPreset}
                             />
@@ -218,8 +225,9 @@ function RenderOptionsBlock(props: {
     profile: MarkdownRenderingProfile,
 }) {
     const chatFontFaces = resolveChatFontFaces(useSetting('transcriptChatFont'), props.profile);
+    const frame = React.useContext(MarkdownInteractiveOptionsFrameContext);
     const optionTextStyle = [style.optionText, props.textStyle, chatFontFaces?.regular];
-    return (
+    const options = (
         <View style={[style.optionsContainer, props.first && style.first, props.last && style.last]}>
             {props.items.map((item, index) => {
                 if (props.onOptionPress) {
@@ -244,6 +252,7 @@ function RenderOptionsBlock(props: {
             })}
         </View>
     );
+    return props.onOptionPress && frame ? frame(options) : options;
 }
 
 function MarkdownOptionButton(props: {

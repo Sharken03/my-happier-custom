@@ -156,6 +156,43 @@ machine connection, but a computer with no agent is not coding-ready. Installing
 an agent only makes its CLI available; complete that agent's own authentication
 separately before starting a session.
 
+### Start a session with a first prompt
+
+On the current development line, `--prompt` names the first prompt of an
+interactive session with the default agent:
+
+```bash
+happier --prompt "explain this repository"
+```
+
+The session stays interactive, like a plain `happier`. Scripts that need a
+session ID and first-message result should use
+[`happier session create --prompt`](#create-a-session-scriptable).
+
+- Give `--prompt "<text>"` or `--prompt="<text>"` once. The text must contain
+  a non-whitespace character and start with a character other than a dash.
+- Claude options keep their values. For example, `--system-prompt --prompt`
+  gives Claude the literal system prompt `--prompt`. An argument after `--` is
+  literal, and `happier claude --prompt x` passes the option through to Claude.
+- A launch profile must select an agent that supports a first prompt. Claude
+  supports it on this development line.
+- To send the prompt to a native Claude session, use `happier --resume --prompt x`
+  or pass a native session ID to `--resume`. To message a Happier session, open
+  it first with `happier resume <id>`.
+- To use `--prompt` with `--tmux`, enable the Claude unified terminal in account
+  settings. The parent CLI validates the prompt syntax before opening a window.
+  The child reports a remote-mode launch error if unified terminal is disabled.
+- If Happier is unreachable and the launch can only open the unmanaged offline
+  Claude terminal, reconnect and retry, or open that terminal without
+  `--prompt` and enter the first message there.
+
+In an interactive terminal, `happier "fix the bug"` starts the default agent with
+that prompt. In a noninteractive shell or a `--tmux` launch, a bare word with no
+explicit session selection is treated as a command. An unrecognized command exits
+with an error before a session or tmux window opens. To pass a prompt explicitly,
+name the agent (`happier claude "fix the bug"`), use `--prompt` for the default
+agent, or put provider arguments after `--`.
+
 ## Authenticate
 
 ```bash
@@ -180,7 +217,7 @@ Notes:
 
 Advanced:
 - To also print optional “configure server” links (rarely needed): `happier auth login --print-configure-links`
-- To stop waiting for approval after a fixed time instead of waiting indefinitely: `happier auth login --wait-timeout <seconds>`. When the timeout expires, that request ends and cannot be approved. Rerun `happier auth login` to create a new request. Guided setup uses this so it can hand the terminal back.
+- Use `happier auth login --wait-timeout <seconds>` to set this terminal's approval wait timeout. The relay expires the approval link separately. If the terminal stops waiting, rerun `happier auth login` to create a new request. Guided setup uses this option so it can hand the terminal back.
 
 User guide: [Features → Device linking & restore](/accounts/device-linking-and-restore)
 
@@ -375,6 +412,11 @@ happier server use company
 
 `--use` (and `happier server use ...`) sets the **default server** for future commands, so you can usually omit `--server ...` once it’s selected.
 
+In development builds, add `--yes` with `--name` and `--server-url` to save a
+relay profile without prompts or the pre-save reachability check. Pass `--use`
+to select it at the same time. The CLI can still discover the relay’s
+advertised addresses and adopt its canonical URL.
+
 The selected server hosts the account and synchronized session state; coding
 agents still run on the machine that owns the session. Changing the default
 server selects that server's account context. It does not migrate an account,
@@ -400,6 +442,21 @@ happier --server-url https://api.company.example --webapp-url https://app.compan
   `happier logout` is deprecated and prints a notice saying so. Use
   `happier auth logout`.
 </Callout>
+
+## Machine inventory
+
+Development builds with `happier machine list` show the machines registered to
+your account on the selected server, including offline machines. Sign in to that
+server before listing its machines.
+
+```bash
+happier machine list
+happier machine list --server company --json
+```
+
+`--server` selects a profile for this invocation. JSON mode emits a single
+`machine_list` result containing each machine's ID, online status, and server.
+An unreachable server returns an error.
 
 ## Daemon (background mode)
 

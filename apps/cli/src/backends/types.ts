@@ -275,6 +275,8 @@ export type CliDetectSpec = Readonly<{
    * When omitted/undefined, the snapshot returns null (unknown/unsupported).
    */
   loginStatusArgs?: ReadonlyArray<string> | null;
+  /** Environment added to every ambient probe of this CLI (for example, to keep a self-updater off). */
+  probeEnv?: Readonly<Record<string, string>>;
 }>;
 
 export type AgentCatalogEntry = Readonly<{
@@ -472,6 +474,12 @@ export type AgentCatalogEntry = Readonly<{
    * Used by the CLI `--tmux` launcher before it spawns a child `happy ...` process.
    */
   getHeadlessTmuxArgvTransform?: () => Promise<HeadlessTmuxArgvTransform>;
+  /** Root first-prompt support and option boundaries for default session admission. */
+  defaultSessionCli?: {
+    optionValueCount: import('@/cli/commands/shared/argvFlags').ArgvOptionValueCount;
+    terminalOptionValueCount?: import('@/cli/commands/shared/argvFlags').ArgvOptionValueCount;
+    isExplicitLaunchOption: (arg: string) => boolean;
+  };
   /**
    * Optional ACP backend factory for this agent.
    *

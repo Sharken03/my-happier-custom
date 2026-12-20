@@ -1,6 +1,9 @@
 import type { ChatListItem } from '@/components/sessions/chatListItems';
 import type { Message } from '@/sync/domains/messages/messageTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
+import type { SessionRollbackRangeV1 } from '@/sync/domains/sessionRollback/rollbackUiSupport';
+
+import { groupAdjacentThinkingRows } from '../thinking/thinkingGroupRows';
 
 import type { TranscriptTurn } from './buildTranscriptTurns';
 
@@ -215,6 +218,7 @@ function appendToolGroupUnits(params: Readonly<{
 
 export function buildTranscriptTurnUnits(params: Readonly<{
     items: readonly TranscriptTurnUnitSourceItem[];
+    previousItems?: readonly { kind: string }[];
     getMessageById: (messageId: string) => Message | null;
     metadataByMessageId?: Readonly<Record<string, { originSessionId: string; isReadOnlyContext: boolean }>>;
     isGroupExpanded: (toolMessageIds: readonly string[]) => boolean;
@@ -226,6 +230,10 @@ export function buildTranscriptTurnUnits(params: Readonly<{
      * sheet; 'list' expands inline like 'inline', with one labelled line per call. Default 'inline'.
      */
     toolCallsGroupOpenMode?: TranscriptToolCallsGroupOpenMode;
+    rollbackRanges?: readonly SessionRollbackRangeV1[];
+    groupThinking?: boolean;
+    captureGroupBodies?: boolean;
+    rollbackActionsByMessageId?: Readonly<Record<string, unknown>>;
 }>): TranscriptTurnUnitListItem[] {
     const bottomCollapseControl = params.bottomCollapseControl === true;
     const openMode = params.toolCallsGroupOpenMode ?? 'inline';
@@ -305,5 +313,12 @@ export function buildTranscriptTurnUnits(params: Readonly<{
         }
     }
 
-    return output;
+    return params.groupThinking === false ? output : groupAdjacentThinkingRows({
+        items: output,
+        previousItems: params.previousItems,
+        captureGroupBodies: params.captureGroupBodies,
+        getMessageById: params.getMessageById,
+        rollbackRanges: params.rollbackRanges,
+        rollbackActionsByMessageId: params.rollbackActionsByMessageId,
+    });
 }

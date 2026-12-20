@@ -2012,7 +2012,7 @@ export async function handleUpdateContainer(params: {
             metadata: null,
             metadataVersion: machineUpdate.metadataVersion,
             daemonState: null,
-            daemonStateVersion: machineUpdate.daemonStateVersion,
+            daemonStateVersion: machineUpdate.daemonState == null ? machineUpdate.daemonStateVersion : 0,
         }], false, { sourceServerId });
 
         // Hydrate machine details + encryption keys via the existing machines sync pipeline.
@@ -2023,6 +2023,7 @@ export async function handleUpdateContainer(params: {
         let machine = storage.getState().machines[machineId];
 
         if (Object.prototype.hasOwnProperty.call(machineUpdate, 'dataEncryptionKey')) {
+            const previousEncryption = encryption.getMachineEncryption(machineId);
             // A whole-row conversion carries both content versions. A replayed older
             // conversion must not replace the codec after its documents are stale.
             const isStaleConversion = () => {
@@ -2046,12 +2047,16 @@ export async function handleUpdateContainer(params: {
                 invalidateMachines();
                 return;
             }
+            if (machine && previousEncryption !== encryption.getMachineEncryption(machineId)) {
+                machine = { ...machine, daemonState: null };
+            }
         }
 
         // Machine encryption is derived from the machine's dataEncryptionKey, which can
         // arrive slightly later (e.g. after a machines refresh). Fail closed and
         // trigger a rehydrate instead of logging errors or applying undecryptable updates.
-        if (!encryption.getMachineEncryption(machineId)) {
+        const machineEncryption = encryption.getMachineEncryption(machineId);
+        if (!machineEncryption) {
             invalidateMachines();
             return;
         }
@@ -2065,9 +2070,16 @@ export async function handleUpdateContainer(params: {
         });
         if (!updatedMachine) return;
         if (!shouldContinue()) return;
+        if (encryption.getMachineEncryption(machineId) !== machineEncryption) {
+            invalidateMachines();
+            return;
+        }
 
         // Update storage using applyMachines which rebuilds sessionListViewData
         storage.getState().applyMachines([updatedMachine], false, { sourceServerId });
+        if (machineUpdate.daemonState && updatedMachine.daemonStateVersion < machineUpdate.daemonState.version) {
+            invalidateMachines();
+        }
     } else if (updateData.body.t === 'relationship-updated') {
         log.log('👥 Received relationship-updated update');
         const normalized = normalizeRelationshipUpdatedUpdateBody(updateData.body, {

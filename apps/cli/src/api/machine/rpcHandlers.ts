@@ -11,6 +11,7 @@ import {
   SPAWN_SESSION_ERROR_CODES,
   type SpawnSessionOptions,
   type SpawnSessionResult,
+  type SpawnSessionRunnerAcceptanceHooks,
 } from '@/rpc/handlers/registerSessionHandlers';
 import { resolveCanonicalCodexBackendMode } from '@/rpc/handlers/codexBackendMode';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -68,6 +69,7 @@ import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveForkCutoffSeqInclusive } from '@/session/fork/resolveForkCutoffSeqInclusive';
 import { createConnectedServiceForkLaunchContext } from '@/session/fork/connectedServiceForkLaunchContext';
+import { shouldResolveConnectedServiceAuthForSpawn } from '@/daemon/connectedServices/shouldResolveConnectedServiceAuthForSpawn';
 import { resolveForkInheritedOverridesFromMetadata } from '@/session/fork/resolveForkInheritedOverridesFromMetadata';
 import type { SessionHandoffLocalMetadataSource } from '@/session/handoff/metadata/runtimeLocalSessionHandoffMetadata';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
@@ -243,11 +245,11 @@ function normalizeMachineStopSessionResult(result: MachineStopSessionHandlerResu
 }
 
 export type MachineRpcHandlers = {
-  spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
+  spawnSession: (options: SpawnSessionOptions, acceptanceHooks?: SpawnSessionRunnerAcceptanceHooks) => Promise<SpawnSessionResult>;
   connectedServiceAdmission?: NonNullable<Parameters<typeof runSessionAgentTransition>[0]['deps']>['connectedServiceAdmission'];
   spawnSessionForHandoff?: (
     options: SpawnSessionOptions,
-    hooks: import('@/rpc/handlers/registerSessionHandlers').SpawnSessionRunnerAcceptanceHooks,
+    hooks: SpawnSessionRunnerAcceptanceHooks,
   ) => Promise<SpawnSessionResult>;
   resolveSpawnSessionByNonce?: (spawnNonce: string) => Promise<
     import('@happier-dev/protocol').SpawnSessionNonceResolution
@@ -1075,7 +1077,7 @@ export function registerMachineRpcHandlers(params: Readonly<{
       const options: SpawnSessionOptions = {
         ...buildBaseSpawnOptions(resolvedDirectory),
         existingSessionId,
-        approvedNewDirectoryCreation: true,
+        approvedNewDirectoryCreation: approvedNewDirectoryCreation !== false,
       };
       // Resume reuses the existing session id, but its caller still needs the
       // accepted identity before releasing pending custody.
@@ -1938,9 +1940,34 @@ export function registerMachineRpcHandlers(params: Readonly<{
         const vendorSessionIdRaw = resolveVendorResumeIdFromSessionMetadata(agentRaw as any, parentMetadata) ?? '';
 
         if (vendorSessionIdRaw) {
+          // The parent conversation lives in the provider state its own launch
+          // saw. A connected-account parent ran inside that account's daemon
+          // materialization, so the fork process opens there too — through the
+          // same daemon owner (refresh, pool selection, state-sharing policy)
+          // existing-state handoff uses — and never in the machine login.
+          const parentUsesConnectedServiceAuth = shouldResolveConnectedServiceAuthForSpawn({
+            connectedServices: parentMetadata.connectedServices,
+          });
+          if (parentUsesConnectedServiceAuth && !handlers.resolveExistingStateEnvironment) {
+            throw new Error('Connected-service environment is unavailable for native fork');
+          }
+          const forkProcessEnv = parentUsesConnectedServiceAuth && handlers.resolveExistingStateEnvironment
+            ? await handlers.resolveExistingStateEnvironment({
+              sessionId: parentSessionId,
+              metadata: parentMetadata,
+              targetPath: normalizedDirectory,
+            })
+            : null;
+          throwIfTrackedActionAborted(signal);
           const { createCatalogAcpBackend } = await import('@/agent/acp/createCatalogAcpBackend');
           const created = await createCatalogAcpBackend(agentRaw as any, {
             cwd: normalizedDirectory,
+            ...(forkProcessEnv
+              ? {
+                env: Object.fromEntries(Object.entries(forkProcessEnv)
+                  .filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
+              }
+              : {}),
             mcpServers: {},
             permissionHandler: {
               handleToolCall: async () => ({ decision: 'denied' as const }),
@@ -2067,8 +2094,9 @@ export function registerMachineRpcHandlers(params: Readonly<{
         if (isTrackedActionAbort(error)) throw error;
         if (isAuthenticationError(error)) throw error;
         // Once the ACP fork committed a forked vendor session, falling back to
-        // replay would orphan it — surface the failure instead.
-        if (requestedStrategy === 'acp_fork_latest' || acpForkCommitted) {
+        // replay would orphan it — surface the failure instead. An explicit native
+        // request never degrades to replay either, so it reports why the agent refused.
+        if (requestedStrategy !== 'auto' || acpForkCommitted) {
           return {
             ok: false,
             errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,

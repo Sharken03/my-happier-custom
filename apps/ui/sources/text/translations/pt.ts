@@ -773,7 +773,9 @@ export const pt: TranslationStructure = {
         switchToPlan: ({ plan }: { plan: string }) => `Mudar para ${plan}`,
         planPricePerMonth: ({ price }: { price: string }) => `${price} por mês`,
         billedMonthly: ({ days }: { days: number }) =>
-            `Cobrança mensal. Se você cancelar, seu histórico fica nos limites do seu plano por ${days} dias e depois valem os limites do Grátis.`,
+            `Cobrança mensal, renovada até você cancelar. Se você cancelar, seu histórico fica nos limites do seu plano por ${days} dias e depois valem os limites do Grátis.`,
+        termsOfUse: 'Termos de uso',
+        termsOfUseEula: 'Termos de uso (EULA)',
         storePurchaseUnavailable: 'Ainda não é possível comprar planos neste app.',
         memberTitle: 'Seu plano',
         thankYouName: ({ name }: { name: string }) => `Obrigado, ${name}.`,
@@ -891,7 +893,16 @@ export const pt: TranslationStructure = {
         thanksTitle: 'Obrigado.',
         thanksNumberLine: ({ number }: { number: string }) => `Apoiador Nº ${number}`,
         thanksBody: ({ number }: { number: string }) => `Você é o apoiador Nº ${number}. O pacote é seu para sempre.`,
-        contributorThanksBody: ({ number }: { number: string }) => `Você é o contribuidor Nº ${number}. Um pull request mesclado garantiu este passe, e ele é seu para sempre.`,
+        contributorHeadline: 'Colaborador do Happier',
+        contributorBody: 'Obrigado por construir o Happier com a gente. Seu pull request mesclado garantiu este passe permanente e todos os benefícios de Supporter:',
+        contributorPerkNumber: 'Um número de colaborador',
+        contributorPerkRing: 'Anel de avatar prateado',
+        contributorPerkIcons: 'Ícones alternativos',
+        contributorPerkListed: 'Página de colaboradores',
+        contributorPerkDiscord: 'Cargo no Discord',
+        contributorPerkExport: 'Exportar passe e Wallet',
+        contributorRingTitle: 'Anel de colaborador',
+        viewContributorsPage: 'Ver a página de colaboradores',
         thanksRingHint: 'As pessoas com quem você trabalha veem um anel discreto ao redor do seu avatar. Você pode desativá-lo quando quiser.',
         done: 'Concluído',
         creditsTitle: 'Créditos',
@@ -1572,6 +1583,11 @@ export const pt: TranslationStructure = {
     moreActions: "Mais ações",
     moreActionsHint: "Abre um menu com mais ações",
     cancel: "Cancelar",
+    primaryModifierBypassWarning: {
+        title: 'Aviso',
+        body: ({ modifier }: { modifier: string }) => `Manter ${modifier} ao clicar neste controle ignorará a confirmação. Você só precisa confirmar isto uma vez neste dispositivo. Aplica-se a parar sessões, remover mensagens e enviar mensagens agora.`,
+        acknowledge: 'Entendi',
+    },
     close: "Fechar",
     minimizeWindow: "Minimizar janela",
     maximizeWindow: "Maximizar janela",
@@ -2981,6 +2997,7 @@ export const pt: TranslationStructure = {
       toggleSubtitleDefaultOn: "Mostra a cota e os horários de reposição das contas deste serviço.",
       noticeTitle: "Sobre o estado da conta",
       noticeBody: "Lê o uso a partir do serviço de contas do Google. O Google não oferece suporte oficial ao acesso de terceiros a estes serviços; ativar isto fica ao seu critério.",
+      devinNoticeBody: "Envia a credencial de início de sessão da CLI do Devin ao serviço de contas do Devin para consultar os limites de utilização.",
       learnMore: "Saiba mais",
     },
     importAccounts: {
@@ -4044,6 +4061,7 @@ export const pt: TranslationStructure = {
 
   settingsDesktop: {
     nativeTitleBarTitle: 'Usar a barra de título do Windows',
+    windowControlsLoadFailed: 'Não foi possível carregar as configurações dos controles da janela.',
     nativeTitleBarSubtitle: 'Mostrar a moldura e os controles de janela padrão do Windows.',
     nativeTitleBarChangeFailed: 'Não foi possível alterar a barra de título. Tente novamente.',
     nativeTitleBarPersistenceFailed: 'Não foi possível carregar ou salvar a preferência da barra de título. Altere-a novamente para tentar outra vez.',
@@ -5248,6 +5266,8 @@ export const pt: TranslationStructure = {
       large: "Grande",
       xlarge: "Muito grande",
       xxlarge: "Muito muito grande",
+      huge: "Enorme",
+      giant: "Gigante",
     },
     itemDensity: "Densidade dos itens",
     itemDensityDescription: "Escolha o tamanho das linhas de listas e configurações em todo o app",
@@ -7159,10 +7179,11 @@ export const pt: TranslationStructure = {
         selectionTagsPromptMessage: 'Separe as tags com vírgulas.',
         selectionTagsPlaceholder: 'tag-um, tag-dois',
         selectionCancelA11yLabel: 'Cancelar seleção de sessões',
-        selectionProgress: ({ completed, total }: { completed: number; total: number }) => `${completed} of ${total} complete`,
+        selectionProgress: ({ action, completed, total }: { action: string; completed: number; total: number }) => `${action} · ${completed} de ${total}`,
         selectionCancelRunningA11yLabel: 'Cancelar ação nas sessões selecionadas',
-        selectionResult: ({ succeeded, failed, skipped }: { succeeded: number; failed: number; skipped: number }) => `${succeeded} succeeded, ${failed} failed, ${skipped} skipped`,
-        selectionDismissResultA11yLabel: 'Dispensar resultado da ação nas sessões selecionadas',
+        selectionResult: ({ action, succeeded, failed, skipped, cancelled }: { action: string; succeeded: number; failed: number; skipped: number; cancelled: number }) => [action, ...[succeeded > 0 ? `${succeeded} concluídas` : null, failed > 0 ? `${failed} com falha` : null, skipped > 0 ? `${skipped} ignoradas` : null, cancelled > 0 ? `${cancelled} canceladas` : null].filter(Boolean)].join(' · '),
+        selectionStop: 'Parar',
+        selectionSelectFailed: 'Selecionar com falha',
         selectionConfirm: ({ action, count }: { action: string; count: number }) => `${action} ${count} selected ${count === 1 ? 'session' : 'sessions'}?`,
         selectionConfirmA11yLabel: ({ action }: { action: string }) => `Confirm ${action}`,
         selectionMoveSheetSourceLabel: ({ count }: { count: number }) => `${count} selected ${count === 1 ? 'session' : 'sessions'}`,
@@ -7395,6 +7416,7 @@ export const pt: TranslationStructure = {
     pendingRequests: "Solicitações pendentes",
     activity: "Atividade",
     thinking: "Pensando",
+    thinkingGroupCount: ({ count }: { count: number }) => `Pensando ×${count}`,
     thinkingSince: "Pensando desde",
     thinkingLevel: "Nível de pensamento",
     peerReportFrom: ({ name }: { name: string }) => `Relatório de ${name}`,
@@ -7556,6 +7578,7 @@ export const pt: TranslationStructure = {
       title: "MODO DE PERMISSÃO",
       effectiveLabel: ({ label }: { label: string }) => `Efetivo: ${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `O modo do agente ${mode} tem prioridade sobre esta permissão. Limpe a seleção de Modo para usar a permissão.`,
+      agentDefaultPermissions: ({ agent }: { agent: string }) => `O modo padrão usa as configurações de aprovação de ${agent}.`,
       default: "Padrão",
       readOnly: "Somente leitura",
       acceptEdits: "Aceitar edições",
@@ -7755,6 +7778,9 @@ export const pt: TranslationStructure = {
       more: ({ count }: { count: number }) => `+${count} mais`,
       elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}s`,
       unknownToolTitle: "Ferramenta",
+      autoApproved: "aprovado automaticamente",
+      autoReviewAsked: "a revisão automática perguntou",
+      autoReviewAskedNoRule: "perguntado: nenhuma regra de revisão automática correspondeu",
     },
     taskOutputView: {
       waitingForTask: "Aguardando a tarefa em segundo plano terminar.",
@@ -7763,6 +7789,7 @@ export const pt: TranslationStructure = {
       stoppedCommandLabel: "Comando interrompido",
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
       backgroundNotice: "Enviado para segundo plano — esta etapa não espera a conclusão.",
       commandDiffTitle: "Comando bruto",
       commandDiffHint:
@@ -7920,9 +7947,6 @@ export const pt: TranslationStructure = {
       switchMode: "Alterar modo",
       taskOutput: "Saída da tarefa",
       taskStop: "Parar tarefa",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `Terminal(cmd: ${cmd})`,
@@ -9267,6 +9291,8 @@ settingsSession: {
           neverTitle: "Nunca",
           neverSubtitle: "Ocultar carimbos de data e hora abaixo das mensagens da transcrição.",
         },
+        hideSuggestedRepliesTitle: "Ocultar respostas sugeridas após responder",
+        hideSuggestedRepliesSubtitle: "Remove os botões de resposta de um agente quando você envia uma mensagem depois. Desative para manter todos visíveis.",
         messageActions: {
           groupTitle: 'Ações de mensagem',
           groupFooter: 'Configure a seleção de mensagens e as ações de encaminhamento na transcrição.',
@@ -10151,6 +10177,8 @@ settingsSession: {
         },
       },
       conversationMode: "Modo de conversa",
+      transcriptDelivery: "Ao parar o microfone",
+      transcriptDeliveryComposer: "Inserir no campo de mensagem",
       conversationModeSubtitle:
         "Direto para a sessão ou mediador com commit explícito",
       conversation: {
@@ -10172,7 +10200,7 @@ settingsSession: {
           silenceTitle: "Tempo de silêncio (ms)",
           minSpeechTitle: "Fala mínima (ms)",
           pushToTalkTitle: "Pressione para falar",
-          pushToTalkSubtitle: "Este provedor transcreve uma gravação concluída; toque no microfone novamente para enviar. Para mãos livres, escolha o reconhecimento de voz do dispositivo ou o neural local.",
+          pushToTalkSubtitle: "Este provedor transcreve uma gravação concluída; toque no microfone novamente para parar a gravação. Para mãos livres, escolha o reconhecimento de voz do dispositivo ou o neural local.",
         },
         customBackendIdSubtitle: "Digite um id de backend personalizado.",
         searchBackendsPlaceholder: "Buscar backends",
@@ -10567,6 +10595,12 @@ settingsSession: {
     crashReportsEnabled: "Relatórios de falhas são compartilhados",
     dangerZone: "Zona perigosa",
     logout: "Sair",
+    signOutEverywhere: "Sair em todos os lugares",
+    signOutEverywhereSubtitle: "Encerra a sessão em todos os outros dispositivos e computadores. Este dispositivo continua conectado.",
+    signOutEverywhereBody: "Todos os outros telefones, navegadores e computadores serão desconectados e terão que entrar novamente, incluindo o CLI do Happier neste computador. Este dispositivo continua conectado.\n\nSe a sua conta tem uma chave secreta, salve-a antes: os dispositivos desconectados a esquecem. Quem tiver a chave ainda pode entrar.",
+    signOutEverywhereDone: "Sessão encerrada nos outros lugares",
+    signOutEverywhereDoneBody: "Somente este dispositivo continua conectado.",
+    signOutEverywhereFailed: "Não foi possível confirmar que seus outros dispositivos foram desconectados. Verifique sua conexão e tente novamente.",
     logoutSubtitle: "Sair e limpar dados locais",
     logoutConfirm:
       "Tem certeza de que quer sair? Certifique-se de ter feito backup da sua chave secreta!",
@@ -10593,12 +10627,6 @@ settingsSession: {
     needsRestartMessage:
       "O aplicativo precisa ser reiniciado para aplicar a nova configuração de idioma.",
     restartNow: "Reiniciar agora",
-  },
-
-  connectButton: {
-    authenticate: "Autenticar terminal",
-    authenticateWithUrlPaste: "Autenticar terminal com colagem de URL",
-    pasteAuthUrl: "Cole a URL de autenticação do seu terminal",
   },
 
   updates: {
@@ -10706,7 +10734,7 @@ settingsSession: {
       checking: "Verificando…",
       failedGeneric: "A atualização não terminou. Tente novamente.",
       remoteUnsupported: "Esta máquina não pode atualizar a linha de comando remotamente. Atualize diretamente na máquina.",
-      archiveExpandedByteLimit: "O runtime transferido excede o limite de tamanho de extração. Atualize o Happier antes de tentar novamente.",
+      archiveExpandedByteLimit: "O runtime transferido excede o limite de tamanho de extração.",
       updateNotVerified: "A atualização foi executada, mas a versão não mudou.",
       rolledBackLocal: "A atualização não iniciou, então este computador voltou para a versão anterior.",
       smokeFailed: "A nova versão não funcionou neste computador, então nada mudou.",
@@ -10915,6 +10943,9 @@ settingsSession: {
       rpcTargetUnavailable: "O RPC da máquina não está disponível para esta máquina.",
       machineUnreachable: "A máquina não está acessível.",
       disabled: "O suporte a terminal está desativado na configuração do daemon. Ative-o e reinicie o daemon.",
+      disabledLocally: "O terminal integrado está desativado neste aplicativo. Se a opção estiver disponível, ative-o em Configurações → Recursos.",
+      disabledOnServer: "O terminal integrado não está disponível neste servidor. Peça a quem administra o servidor para verificar se ele é compatível e está ativado.",
+      disabledUnavailable: "O terminal integrado não está disponível aqui.",
       notFound: "Sessão de terminal não encontrada. Tente reiniciar.",
       cwdDenied: "O daemon não tem permissão para usar este diretório de trabalho.",
       spawnFailed: "Falha ao iniciar o processo do terminal.",
@@ -10966,6 +10997,7 @@ settingsSession: {
   },
 
   navigation: {
+      sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
     // Navigation titles and screen headers
     connectTerminal: "Conectar terminal",
     linkNewDevice: "Vincular novo dispositivo",
@@ -11449,10 +11481,14 @@ settingsSession: {
       renameFailed: "Falha ao renomear a máquina",
       actions: {
         removeMachine: "Remover máquina",
-        removeMachineSubtitle:
-          "Revoga esta máquina e a remove da sua conta.",
-        removeMachineConfirmBody:
-          "Isso revogará o acesso desta máquina (incluindo chaves de acesso e atribuições de automação). Você pode reconectá-la mais tarde entrando novamente pelo CLI.",
+        removeMachineSubtitle: "Desconecta este computador e o remove da sua conta.",
+        removeMachineConfirmBody: "O computador será desconectado da sua conta, e suas chaves de acesso e atribuições de automação serão excluídas. Ele mantém o que já baixou. Para usá-lo novamente, entre pelo CLI.",
+        removeMachineSubtitleStaysSignedIn: "Remove esta máquina da sua lista. Ela continua conectada.",
+        removeMachineConfirmBodyStaysSignedIn: "O computador será removido da sua lista, e suas chaves de acesso e atribuições de automação serão excluídas. Ele não será desconectado e pode reaparecer aqui. Para desconectá-lo, execute antes \"happier auth logout\" nesse computador.",
+        removeMachineStillSignedIn: "Ainda conectado",
+        removeMachineReplacedBody: "Este computador também está na sua lista como a máquina que substituiu esta. Para desconectá-lo, remova também essa máquina.",
+        removeMachineMaybeSignedIn: "Este computador ainda pode estar conectado",
+        removeMachineUnknownBody: "Ele foi removido da sua lista, mas não conseguimos saber quais acessos ele usa. Para ter certeza, saia em todos os lugares: todos os outros telefones, navegadores e computadores terão que entrar novamente, e este dispositivo continua conectado.\n\nSe a sua conta tem uma chave secreta, salve-a antes.",
         removeMachineAlreadyRemoved:
           "Esta máquina já foi removida da sua conta.",
       },
@@ -11568,6 +11604,7 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryStopped: "Recuperação do provedor interrompida; não haverá nova tentativa automática",
         eventActionOpenLink: "Abrir link",
         eventActionVerifyAccount: "Verificar conta",
+        eventActionContinueWithHistory: "Continuar com o histórico",
     runtimeConfigOutcomeAppliesBeforeNextMessage: "Será aplicado antes da sua próxima mensagem",
     runtimeConfigOutcomeQueuedUntilReady: "Na fila até estar pronto",
     runtimeConfigOutcomeAlreadySet: "Já configurado",

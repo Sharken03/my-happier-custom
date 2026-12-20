@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { applyAcpModelSelection } from '@/agent/acp/applyAcpModelSelection';
 import { reconcileAcpCatalogRows } from '@/agent/acp/reconcileAcpCatalogRows';
 
 import { logStartupStep } from '@/utils/startupTiming';
@@ -17,7 +18,10 @@ import {
   type AcpPromptSubmissionOptions,
   type SessionConfigOption,
 } from '@/agent/acp/AcpBackend';
-import type { AcpTurnOutcome } from '@/agent/acp/backend/turn/_types';
+import type { AcpFailedTurnContinuationDecider, AcpTurnOutcome } from '@/agent/acp/backend/turn/_types';
+import { readTurnFailureContinuation, resolveRecoverableTurnFailureRetryDecision } from '@/agent/runtime/session/recoverableTurnFailurePolicy';
+import { GENERIC_CONTINUATION_RESUME_PROMPT } from '@/daemon/connectedServices/continuation/continuationResumePrompt';
+import type { StopReason } from '@agentclientprotocol/sdk';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import {
   handleAcpModelOutputDelta,
@@ -42,7 +46,13 @@ import { extractAcpMediaContentBlocks } from '@/agent/acp/media/extractAcpMediaC
 import type { AcpRuntimeSessionClient } from '@/agent/acp/sessionClient';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import type { AgentState, Metadata } from '@/api/types';
-import { getAgentModelConfig, getAgentSessionModeDescriptor, type AgentId } from '@happier-dev/agents';
+import {
+  computeNextMetadataStringOverrideV1,
+  getAgentModelConfig,
+  getAgentSessionModeDescriptor,
+  SESSION_MODE_OVERRIDE_KEY,
+  type AgentId,
+} from '@happier-dev/agents';
 import { updateAgentStateBestEffort, updateMetadataBestEffort } from '@/api/session/sessionWritesBestEffort';
 import { createStreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
 import type { TurnAssistantPreviewTracker } from '@/agent/runtime/turnAssistantPreviewTracker';
@@ -88,6 +98,7 @@ import { ProviderPromptSubmissionRejectedBeforeEffectError, ProviderPromptSubmis
 import {
   computePendingModelOverrideApplication,
   computePendingSessionModeOverrideApplication,
+  resolveSessionModeOverrideFromMetadataSnapshot,
 } from '@/agent/runtime/permission/permissionModeFromMetadata';
 import type {
   SessionProviderInputConsumer,
@@ -396,6 +407,9 @@ export type AcpRuntimeBackend = Omit<AgentBackend, 'waitForResponseComplete' | '
   setMetadataPatchPublisher?: (
     publisher: (patch: Readonly<Record<string, unknown>>) => Promise<void>,
   ) => void;
+  /** Optional: lets the runtime continue a turn the provider answered with a transient failure (see AcpBackend). */
+  setFailedTurnContinuation?: (decide: AcpFailedTurnContinuationDecider) => void;
+  setHostTurnStartPending?: (isPending: () => boolean) => void;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -553,6 +567,8 @@ export function createAcpRuntime(params: {
    */
   inFlightSteer?: {
     enabled?: boolean;
+    /** Catalog `runtimeInput.inFlightSteerReplyBoundary`: where the reply to a steered message starts. */
+    replyBoundary?: 'steer' | 'usage_report';
   };
   /**
    * Optional pending-queue drain integration.
@@ -567,7 +583,22 @@ export function createAcpRuntime(params: {
    * backend folders.
    */
   hooks?: {
-    classifyAssistantTurnFailure?: (params: Readonly<{ text: string; lastMessageText: string; processEnv: NodeJS.ProcessEnv }>) => Error | null;
+    /**
+     * Fail a turn the provider reported as finished. `stopReason` is the ACP stop reason of a
+     * completed or refused turn (null when the backend reported none); `providerSessionId` is the
+     * provider's session id, for providers whose own session store records the failure. `turnText`
+     * is the whole turn's model output, across steers. A failure carrying `turnFailureContinuation`
+     * (see `readTurnFailureContinuation`) is transient after the model answered: the runtime may
+     * continue the turn once instead of failing it.
+     */
+    classifyAssistantTurnFailure?: (params: Readonly<{
+      text: string;
+      lastMessageText: string;
+      turnText: string;
+      processEnv: NodeJS.ProcessEnv;
+      stopReason: StopReason | null;
+      providerSessionId: string | null;
+    }>) => Error | null;
     onTurnFailure?: (params: Readonly<{ error: unknown; issue?: SessionRuntimeIssueV1 | null; sessionId: string | null; session: AcpRuntimeSessionClient; processEnv: NodeJS.ProcessEnv }>) => Promise<void>;
     onBeginTurn?: () => void;
     onToolResult?: (params: { toolName: string; callId: string; result: unknown }) => void;
@@ -659,6 +690,8 @@ export function createAcpRuntime(params: {
     isResponseInProgress: boolean;
     taskStartedSent: boolean;
     turnAborted: boolean;
+    /** Continuations sent for a transient failure of this turn (`resolveRecoverableTurnFailureRetryDecision` budget). */
+    failureContinuations: number;
     pendingTurnOutcome: AcpTurnOutcome | null;
     turnInFlight: boolean;
     currentTurnId: string | null;
@@ -667,6 +700,10 @@ export function createAcpRuntime(params: {
     persistedSessionMediaItems: SessionMediaItemV1[];
     unavailableSessionMediaByDedupeKey: Map<string, SessionMediaUnavailableV1[]>;
     sessionMediaTurnState: SessionMediaTurnState<RuntimeSessionMediaSource>;
+    /** Assistant text arrived after the last provider usage report (a `usage_report` reply boundary). */
+    replyStreamingSinceUsageReport: boolean;
+    /** A steer arrived mid-reply; the assistant row closes at the end of that reply instead. */
+    steerRowCutPending: boolean;
   };
   const createTurnState = (): RuntimeTurnState => ({
     modelOutputState: { turnText: '', segmentText: '' },
@@ -675,6 +712,7 @@ export function createAcpRuntime(params: {
     isResponseInProgress: false,
     taskStartedSent: false,
     turnAborted: false,
+    failureContinuations: 0,
     pendingTurnOutcome: null,
     turnInFlight: false,
     currentTurnId: null,
@@ -686,6 +724,8 @@ export function createAcpRuntime(params: {
       maxEntries: SESSION_MEDIA_MESSAGE_MAX_ENTRIES_V1,
       resolveDedupeKey: resolveSessionMediaDedupeKey,
     }),
+    replyStreamingSinceUsageReport: false,
+    steerRowCutPending: false,
   });
   let turnState = createTurnState();
   // The host caller may finish after a provider-started successor is already active.
@@ -751,6 +791,7 @@ export function createAcpRuntime(params: {
     );
   };
   const inFlightSteerEnabled = params.inFlightSteer?.enabled === true;
+  const steerReplyStartsAfterUsageReport = params.inFlightSteer?.replyBoundary === 'usage_report';
   const publishInFlightSteerCapabilities = (available: boolean): void => {
     const sessionWithAgentState = params.session as unknown as {
       updateAgentState?: (updater: (state: AgentState) => AgentState) => Promise<void> | void;
@@ -1001,12 +1042,53 @@ export function createAcpRuntime(params: {
     return turn;
   };
 
+  /** The provider's verdict on a turn it answered: null when the turn succeeded. */
+  const classifyAnsweredTurnFailure = (turn: RuntimeTurnState, stopReason: StopReason | null): Error | null =>
+    params.hooks?.classifyAssistantTurnFailure?.({ text: turn.modelOutputState.segmentText, lastMessageText: turn.lastModelOutputText,
+      turnText: turn.modelOutputState.turnText, processEnv: params.processEnv ?? process.env, stopReason, providerSessionId: sessionId }) ?? null;
+
+  /**
+   * Continue, once, a turn the provider answered with a failure it classifies as transient after the
+   * model had answered; the backend keeps the turn open meanwhile. Any other answer settles normally,
+   * so a real failure, or a continuation that fails too, still fails the turn.
+   */
+  const decideFailedTurnContinuation: AcpFailedTurnContinuationDecider = async ({ outcome }) => {
+    const turn = turnState;
+    if (turn.turnAborted || (outcome.kind !== 'completed' && outcome.kind !== 'refused')) return null;
+    // The answer's output is applied in provider order before it is judged.
+    await pendingTurnSettlement;
+    if (turn !== turnState || turn.turnAborted) return null;
+    const failure = classifyAnsweredTurnFailure(turn, outcome.stopReason);
+    const continuation = readTurnFailureContinuation(failure);
+    if (!failure || !continuation) return null;
+    const decision = resolveRecoverableTurnFailureRetryDecision({
+      attemptCount: turn.failureContinuations,
+      maxRetries: 1,
+      providerWillRetry: false,
+      failureRetryAfterMs: null,
+      failedTurnHadMeaningfulActivity: true,
+      promptMode: 'continue',
+      originalPrompt: '',
+      continuationPrompt: GENERIC_CONTINUATION_RESUME_PROMPT,
+    });
+    if (decision.action !== 'retry') {
+      logger.warn(`[${params.provider}] Transient turn failure persisted after its continuation; failing the turn`, { error: failure.message });
+      return null;
+    }
+    turn.failureContinuations += 1;
+    logger.warn(`[${params.provider}] Continuing the turn after a transient provider failure`, { error: failure.message });
+    params.session.sendSessionEvent?.({ type: 'message', message: continuation.notice });
+    // The continued reply starts its own assistant row, as after a steer.
+    await enqueueTurnSettlement(() => closeModelOutputSegment(turn));
+    return decision.prompt;
+  };
+
   const rememberTurnOutcome = (outcome: AcpTurnOutcome | void, turn: RuntimeTurnState = turnState): void => {
     // A response callback racing the abort acknowledgement cannot replace cancellation.
     if (turn.pendingTurnOutcome?.kind === 'aborted') return;
     if (turn.pendingTurnOutcome?.kind === 'failed') throw turn.pendingTurnOutcome.error;
     if (!turn.turnAborted && (!outcome || outcome.kind === 'completed' || outcome.kind === 'refused')) {
-      const failure = params.hooks?.classifyAssistantTurnFailure?.({ text: turn.modelOutputState.segmentText, lastMessageText: turn.lastModelOutputText, processEnv: params.processEnv ?? process.env });
+      const failure = classifyAnsweredTurnFailure(turn, outcome?.stopReason ?? null);
       if (failure) throw failure;
     }
     if (!outcome) return;
@@ -1854,6 +1936,7 @@ export function createAcpRuntime(params: {
             } else if (deltaRaw) {
               streamedTranscriptWriter.appendAssistantDelta(deltaRaw);
             }
+            if (deltaRaw || change.kind === 'replace') turn.replyStreamingSinceUsageReport = true;
             break;
           }
 
@@ -2039,7 +2122,16 @@ export function createAcpRuntime(params: {
 
           case 'token-count': {
             forwarder.forward(msg);
-            break;
+            if (!steerReplyStartsAfterUsageReport || sidechainId || msg.source !== 'acp-usage-update') break;
+            // The usage report ends the reply that was streaming when a steer arrived; the steer's
+            // own answer follows in a new assistant row.
+            const reportEndsReply = turn.replyStreamingSinceUsageReport;
+            turn.replyStreamingSinceUsageReport = false;
+            // A report with no reply text since the last one (turn start, between tool rounds)
+            // ends no reply, so a pending steer cut waits for the report that does.
+            if (!turn.steerRowCutPending || !reportEndsReply) break;
+            turn.steerRowCutPending = false;
+            return closeModelOutputSegment(turn);
           }
 
           case 'permission-request': {
@@ -2248,18 +2340,31 @@ export function createAcpRuntime(params: {
                   (metadata) => {
                     const prev = metadata.sessionModesV1 ?? metadata.acpSessionModesV1;
                     const availableModes = Array.isArray(prev?.availableModes) ? prev.availableModes : [];
+                    const completedModeId = payloadRecord?.completedModeId;
+                    const override = typeof completedModeId === 'string'
+                      ? resolveSessionModeOverrideFromMetadataSnapshot({ metadata })
+                      : null;
+                    // A provider can finish a workflow independently of the picker. Clear only the
+                    // already-applied request, leaving a newer selection queued by another client.
+                    const completedOverride = typeof completedModeId === 'string'
+                      && prev?.provider === params.provider && prev.currentModeId === completedModeId
+                      && override?.modeId === completedModeId && override.updatedAt <= prev.updatedAt;
+                    const updatedAt = Date.now();
                     const sessionModes = {
                       v: 1 as const,
                       provider: params.provider,
-                      updatedAt: Date.now(),
+                      updatedAt,
                       currentModeId,
                       availableModes,
                     };
-                    return {
+                    const next = {
                       ...metadata,
                       sessionModesV1: sessionModes,
                       acpSessionModesV1: sessionModes,
                     };
+                    return completedOverride ? computeNextMetadataStringOverrideV1({
+                      metadata: next, overrideKey: SESSION_MODE_OVERRIDE_KEY, valueKey: 'modeId', value: '', updatedAt,
+                    }) as Metadata : next;
                   },
                   'current_mode_update',
                 );
@@ -2328,6 +2433,10 @@ export function createAcpRuntime(params: {
       logStartupStep('backend start begins');
       const created = await params.ensureBackend();
       logStartupStep('backend process ready');
+      if (params.hooks?.classifyAssistantTurnFailure) created.setFailedTurnContinuation?.(decideFailedTurnContinuation);
+      // Until the agent starts on a begun turn, work it resumes by itself must not retire that turn.
+      created.setHostTurnStartPending?.(() => hostCallerTurn !== null && hostCallerTurn === turnState
+        && turnState.turnInFlight && !turnState.taskStartedSent);
       created.setPlanStatePublisher?.(async (snapshot) => {
         await Promise.resolve(params.session.updateMetadata((metadata) => (
           applyAcpPlanSnapshotToMetadata({
@@ -2366,17 +2475,17 @@ export function createAcpRuntime(params: {
     }
   };
 
-  const resolveAcpModeSetMethod = (): 'set_mode' | 'config_option' => {
+  const resolveAcpModeSetMethod = (): 'set_mode' | 'config_option' | 'set_mode_then_config' => {
     try {
       const descriptor = getAgentSessionModeDescriptor(params.provider as AgentId);
       return descriptor.acpModeSetMethod
-        ?? (descriptor.runtimeSwitch === 'acp-config-option' ? 'config_option' : 'set_mode');
+        ?? (descriptor.runtimeSwitch === 'acp-config-option' ? 'config_option' : 'set_mode_then_config');
     } catch (error) {
       logger.debug(
         `[${params.provider}] Failed to resolve provider mode set method; falling back to session/set_mode`,
         error
       );
-      return 'set_mode';
+      return 'set_mode_then_config';
     }
   };
 
@@ -2391,6 +2500,12 @@ export function createAcpRuntime(params: {
     const b = await ensureBackend();
     const modeConfigOptionId = resolveAcpModeConfigOptionId();
     const modeSetMethod = resolveAcpModeSetMethod();
+
+    if (modeSetMethod === 'set_mode') {
+      if (!b.setSessionMode) throw new Error('The active ACP backend cannot set session modes');
+      await b.setSessionMode(activeSessionId, normalizedModeId);
+      return;
+    }
 
     if (modeSetMethod === 'config_option') {
       if (b.setSessionConfigOption) {
@@ -2422,7 +2537,7 @@ export function createAcpRuntime(params: {
 
   function resolveAcpModelConfigOptionId(): string | null {
     try {
-      return getAgentModelConfig(params.provider as AgentId).acpModelConfigOptionId ?? null;
+      return getAgentModelConfig(params.provider as AgentId)?.acpModelConfigOptionId ?? null;
     } catch (error) {
       logger.debug(
         `[${params.provider}] Failed to resolve provider model config option id; config-option fallback is unavailable`,
@@ -2442,7 +2557,7 @@ export function createAcpRuntime(params: {
     const modelConfigOptionId = resolveAcpModelConfigOptionId();
     const modelSetMethod = (() => {
       try {
-        return getAgentModelConfig(params.provider as AgentId).acpModelSetMethod ?? 'set_model';
+        return getAgentModelConfig(params.provider as AgentId)?.acpModelSetMethod ?? 'set_model';
       } catch (error) {
         logger.debug(
           `[${params.provider}] Failed to resolve provider model set method; falling back to session/set_model`,
@@ -2472,45 +2587,16 @@ export function createAcpRuntime(params: {
         await b.setSessionConfigOption(activeSessionId, configId, value);
       }
     };
-    // A provider applying models through its model config option still uses session/set_model on a
-    // session that does not advertise that option (e.g. an older CLI that only lists legacy models).
-    const sessionAdvertisesModelOption = modelConfigOptionId !== null && (typeof b.getSessionConfigOptionsState !== 'function'
-      || (b.getSessionConfigOptionsState() ?? []).some((option) => option.id === modelConfigOptionId));
-    if (modelSetMethod === 'config_option' && sessionAdvertisesModelOption) {
-      if (b.setSessionConfigOption && modelConfigOptionId) {
-        await b.setSessionConfigOption(activeSessionId, modelConfigOptionId, resolvedModelId);
-        await applyCompanionConfigUpdates();
-        return;
-      }
-      if (!b.setSessionModel) return;
+    if (!await applyAcpModelSelection(b, activeSessionId, resolvedModelId, {
+      method: modelSetMethod,
+      ...(modelConfigOptionId ? { configOptionId: modelConfigOptionId } : {}),
+    })) {
+      throw new Error('The active ACP backend cannot set session models');
     }
-
-    if (b.setSessionModel) {
-      try {
-        await b.setSessionModel(activeSessionId, resolvedModelId);
-        await applyCompanionConfigUpdates();
-        return;
-      } catch (error) {
-        // A provider rejection has settled the primary request. Only then may the compatibility
-        // config-option path run; racing a timer here can duplicate an effect still in flight.
-        if (!b.setSessionConfigOption || !modelConfigOptionId) throw error;
-        try {
-          await b.setSessionConfigOption(activeSessionId, modelConfigOptionId, resolvedModelId);
-          await applyCompanionConfigUpdates();
-          return;
-        } catch {
-          throw error;
-        }
-      }
-    }
-
-    if (b.setSessionConfigOption && modelConfigOptionId) {
-      await b.setSessionConfigOption(activeSessionId, modelConfigOptionId, resolvedModelId);
-      await applyCompanionConfigUpdates();
-    }
+    await applyCompanionConfigUpdates();
   };
 
-  const applyStartupModelOverride = async (): Promise<void> => {
+  const applyStartupModelOverride = async (resuming: boolean): Promise<void> => {
     const explicitModelId = readNonBlankSessionControlIdentifier(params.startupOverrides?.model?.modelId) ?? '';
     const pendingModel = explicitModelId && explicitModelId !== 'default'
       ? { modelId: explicitModelId, updatedAt: params.startupOverrides?.model?.updatedAt ?? 0 }
@@ -2522,8 +2608,14 @@ export function createAcpRuntime(params: {
     try {
       await applySessionModelControl(pendingModel.modelId);
     } catch (error) {
-      // The session continues on the provider's default model, so record why.
-      logger.warnFile(`[${params.provider}] Failed to apply startup model override before pending drain (non-fatal)`, error);
+      // A new session stops here, before it sends a prompt to the wrong model. A resumed one is
+      // already loaded: failing it would drop the conversation for a new session, so say so and go on.
+      if (!resuming) throw error;
+      logger.warnFile(`[${params.provider}] Failed to apply the stored model to a resumed session (non-fatal)`, error);
+      params.session.sendSessionEvent?.({
+        type: 'message',
+        message: `Could not apply model "${pendingModel.modelId}" to the resumed session. It continues on the provider's current model.`,
+      });
     }
   };
 
@@ -2807,7 +2899,8 @@ export function createAcpRuntime(params: {
             // extension input and output before opening completes, so the runtime
             // must not blanket-drop the live message stream during session load.
             if (b.loadSessionWithReplayCapture) {
-              return await b.loadSessionWithReplayCapture(resumeReference);
+              // Happier keeps its own transcript; the replayed history is only needed to import it.
+              return await b.loadSessionWithReplayCapture(resumeReference, { historyRequired: importHistory });
             }
             return await b.loadSession!(resumeReference, sessionOpenOptions);
           },
@@ -2831,7 +2924,7 @@ export function createAcpRuntime(params: {
 
         await applyStartupModeOverride();
         assertRuntimeGeneration(operationGeneration);
-        await applyStartupModelOverride();
+        await applyStartupModelOverride(hasResumeIntent);
         logStartupStep('startup mode and model applied');
         assertRuntimeGeneration(operationGeneration);
         announceModelChanges = true;
@@ -2956,8 +3049,20 @@ export function createAcpRuntime(params: {
       // ACP output carries no message identity, so the reply to a steered message would extend
       // the assistant row streamed before it. Cut that row in provider-event order; the steer is
       // not held behind the row's durable commit.
+      // An agent that finishes the reply it is streaming before answering the steer keeps that
+      // reply's remaining text in the current row; the row closes at the reply's usage report.
+      // A reply that has not started yet (empty row) also comes before the steer's answer.
       const steeredTurn = turnState;
-      void enqueueTurnSettlement(() => closeModelOutputSegment(steeredTurn)).catch((error) => {
+      void enqueueTurnSettlement(() => {
+        if (
+          steerReplyStartsAfterUsageReport
+          && (steeredTurn.replyStreamingSinceUsageReport || !steeredTurn.modelOutputState.segmentText)
+        ) {
+          steeredTurn.steerRowCutPending = true;
+          return;
+        }
+        return closeModelOutputSegment(steeredTurn);
+      }).catch((error) => {
         logger.infoFile(`[${params.provider}] Failed to close the assistant row before a steer`, error);
       });
       const { onProviderPromptAccepted, onProviderPromptRejected, ...deliveryIdentity } = options ?? {};

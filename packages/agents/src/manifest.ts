@@ -6,6 +6,7 @@ export const DEFAULT_AGENT_ID: AgentId = 'claude';
 const NO_NATIVE_IMAGE_GENERATION = 'unsupported' as const;
 const GENERIC_SESSION_MEDIA_OUTPUT = 'supported' as const;
 const EXPERIMENTAL_SESSION_MEDIA_OUTPUT = 'experimental' as const;
+const CLAUDE_TRANSCRIPT_PATH_METADATA_KEY = 'claudeTranscriptPath';
 
 function providerDetectKey(agentId: AgentId): string {
     return getProviderCliRuntimeSpec(agentId).binaryName;
@@ -53,7 +54,7 @@ export const AGENTS_CORE = {
             // The Agent's own session-log POINTER for the handoff brief, not a
             // resume gate (`AM-24`). The predecessor key name is retained
             // deliberately — see `AgentResumeConfig`.
-            vendorResumeContinuityProofField: 'claudeTranscriptPath',
+            vendorResumeContinuityProofField: CLAUDE_TRANSCRIPT_PATH_METADATA_KEY,
         },
         sessionStorage: { direct: true, persisted: true },
         sessionCapabilities: {
@@ -62,7 +63,15 @@ export const AGENTS_CORE = {
             sessionRollback: { conversation: 'unsupported' },
             usageLimitRecovery: { checkNow: 'supported' },
         },
-        handoff: { vendorStateTransfer: 'supported', existingState: true },
+        handoff: {
+            vendorStateTransfer: 'supported',
+            existingState: true,
+            sourcePlacementMetadataKeys: [
+                CLAUDE_TRANSCRIPT_PATH_METADATA_KEY,
+                'claudeLastCheckpointId',
+                'claudeLastAssistantUuid',
+            ],
+        },
         localControl: { supported: true, topology: 'exclusive', attachStrategy: 'tmux' },
         runtimeInput: {
             inFlightSteerSupported: true,
@@ -380,7 +389,13 @@ export const AGENTS_CORE = {
         detectKey: providerDetectKey('devin'),
         flavorAliases: ['devin-cli'],
         cloudConnect: null,
-        connectedServices: null,
+        connectedServices: {
+            supportedServiceIds: [],
+            accountUsageReads: [{
+                serviceId: 'devin', defaultEnabled: false, confirmBeforeEnabling: true, consentNoticeKind: 'native_cli_token',
+                learnMoreUrl: 'https://docs.devin.ai/cli/enterprise/devin-auth',
+            }],
+        },
         resume: { vendorResume: 'supported', vendorResumeIdField: 'devinSessionId' },
         sessionStorage: { direct: true, persisted: true },
         sessionCapabilities: {
@@ -567,11 +582,30 @@ export const AGENTS_CORE = {
         detectKey: providerDetectKey('agy'),
         flavorAliases: [],
         cloudConnect: { vendorKey: 'antigravity', status: 'wired' },
+        // agy runs a known slash command found anywhere in a prompt, not only a leading one. Built-in
+        // commands named in the agy 1.x changelog (agy has no machine-readable command listing offline).
+        promptSlashCommandsRunAnywhere: [
+            'add-dir', 'agents', 'artifact', 'browser', 'btw', 'changelog', 'clear', 'codesearch', 'compact',
+            'config', 'context', 'copy', 'credits', 'diff', 'effort', 'fast', 'fork', 'goal', 'help', 'hooks',
+            'keybindings', 'learn', 'login', 'logout', 'mcp', 'model', 'new', 'open', 'permissions', 'plan',
+            'planning', 'plugin', 'plugins', 'projects', 'quota', 'record', 'remote-control', 'rename', 'resume',
+            'rewind', 'search', 'settings', 'skills', 'swarm', 'tasks', 'teamwork', 'teamwork-preview', 'theme',
+            'thinking', 'title', 'usage', 'voice',
+        ],
         connectedServices: {
             supportedServiceIds: ['antigravity'],
+            // agy 1.5.x `/logout` deletes the signed-in token and `/login` starts a new Google sign-in.
+            accountSlashCommands: ['/login', '/logout'],
             accountUsageReads: [{
                 serviceId: 'antigravity', defaultEnabled: false, confirmBeforeEnabling: true,
                 learnMoreUrl: 'https://antigravity.google/docs/faq',
+                // `agy usage` meters each model group apart; its bucket ids start with these ids
+                // (`gemini-weekly`, `3p-5h`). Observed agy 1.5.25: Gemini and Orchestrator models
+                // (`gemini-*`) vs "Claude and GPT models".
+                modelFamilies: [
+                    { id: 'gemini', modelIdPrefixes: ['gemini-'] },
+                    { id: '3p', modelIdPrefixes: ['claude-', 'gpt-'] },
+                ],
             }],
             sessionAuthSwitch: {
                 continuityMode: 'restart_shared_state_required',
@@ -600,8 +634,11 @@ export const AGENTS_CORE = {
         // read an Agy-native transcript store directly.
         sessionStorage: { direct: false, persisted: true },
         sessionCapabilities: {
-            sessionListing: 'unsupported',
-            sessionFork: { conversation: 'unsupported', fromMessage: 'unsupported' },
+            // ACP session/list (1.5.20+ lists only this CLI's conversations) and session/fork (1.5.23+).
+            // The live ACP handshake gates both before dispatch on older releases.
+            sessionListing: 'supported',
+            sessionListingSource: 'acp',
+            sessionFork: { conversation: 'supported', fromMessage: 'unsupported' },
             sessionRollback: { conversation: 'unsupported' },
             usageLimitRecovery: { checkNow: 'supported' },
         },
@@ -611,9 +648,12 @@ export const AGENTS_CORE = {
         // create → list/load round trip proves equivalence.
         localControl: { supported: true, topology: 'exclusive', attachStrategy: 'tmux' },
         // agy acp steers a running turn when another session/prompt arrives (CLI 1.5.0 notes; verified on 1.5.18).
+        // Observed on 1.5.25: the reply being streamed keeps streaming after the steer and ends with a
+        // usage_update; the steer's own answer follows it.
         runtimeInput: {
             inFlightSteerSupported: true,
             terminalPromptInjectionSupported: false,
+            inFlightSteerReplyBoundary: 'usage_report',
         },
         tools: { delivery: 'native_mcp', support: 'supported' },
         media: {

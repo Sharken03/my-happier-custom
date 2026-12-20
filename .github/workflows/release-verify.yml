@@ -20,6 +20,26 @@ on:
         options:
           - integrated
           - stable
+          - hotfix
+      candidate_source_sha:
+        description: "Exact immutable candidate source SHA"
+        type: string
+      candidate_cli_version:
+        description: "Exact immutable CLI candidate version"
+        type: string
+      candidate_stack_version:
+        description: "Exact immutable HStack candidate version"
+        type: string
+      candidate_server_version:
+        description: "Exact immutable server candidate version"
+        type: string
+      candidate_ui_web_version:
+        description: "Exact immutable UI web candidate version"
+        type: string
+      source_binary_smoke_validated:
+        description: "Whether the exact source already passed binary smoke"
+        type: boolean
+        default: false
       risk_cli_upgrade:
         description: "Risk — changed daemon/update seam requires released-to-candidate continuity"
         required: false
@@ -45,81 +65,6 @@ on:
         required: false
         default: ""
         type: string
-  workflow_call:
-    outputs:
-      cli_verified:
-        value: ${{ jobs.product_results.outputs.cli_verified }}
-      stack_verified:
-        value: ${{ jobs.product_results.outputs.stack_verified }}
-      server_verified:
-        value: ${{ jobs.product_results.outputs.server_verified }}
-      ui_web_verified:
-        value: ${{ jobs.product_results.outputs.ui_web_verified }}
-    inputs:
-      source_binary_smoke_validated:
-        required: false
-        default: false
-        type: boolean
-      channel:
-        required: true
-        type: string
-      validation_profile:
-        required: false
-        default: ''
-        type: string
-      risk_cli_upgrade:
-        required: false
-        default: false
-        type: boolean
-      risk_session_continuity:
-        required: false
-        default: false
-        type: boolean
-      risk_relay_upgrade:
-        required: false
-        default: false
-        type: boolean
-      include_validation_suites:
-        required: false
-        default: ''
-        type: string
-      waive_validation_suites:
-        required: false
-        default: ''
-        type: string
-      candidate_source_sha:
-        required: false
-        default: ''
-        type: string
-      candidate_cli_version:
-        required: false
-        default: ''
-        type: string
-      candidate_stack_version:
-        required: false
-        default: ''
-        type: string
-      candidate_server_version:
-        required: false
-        default: ''
-        type: string
-      candidate_ui_web_version:
-        required: false
-        default: ''
-        type: string
-      server_api_version_url:
-        required: false
-        default: ''
-        type: string
-      verify_deploy_server:
-        required: false
-        default: false
-        type: boolean
-      verify_stack_release:
-        required: false
-        default: false
-        type: boolean
-
 permissions:
   contents: read
   actions: read
@@ -156,21 +101,11 @@ jobs:
 
       - name: Install trusted verification dependencies
         working-directory: .release-control
-        env:
-          YARN_PRODUCTION: 'false'
-          npm_config_production: 'false'
-          HAPPIER_INSTALL_SCOPE: protocol,agents,release-runtime,cli-common
-          HAPPIER_UI_VENDOR_WEB_ASSETS: '0'
-        run: bash scripts/ci/yarn-install-with-retry.sh --frozen-lockfile --ignore-engines --network-timeout 600000 --prefer-offline --non-interactive
+        run: node scripts/pipeline/release/install-signing-dependencies.mjs
 
       - name: Install minisign from trusted control bytes
         uses: ./.release-control/.github/actions/bootstrap-minisign
 
-      - name: Require requested HStack verification identity
-        if: ${{ inputs.verify_stack_release && inputs.candidate_stack_version == '' }}
-        run: |
-          echo 'Stack release verification requires candidate_stack_version.' >&2
-          exit 1
       - name: Verify CLI candidate
         id: verify_cli
         if: ${{ always() && inputs.candidate_cli_version != '' }}
@@ -212,27 +147,15 @@ jobs:
           product: ui-web
           version: ${{ inputs.candidate_ui_web_version }}
 
-      - name: Verify loaded server API revision
-        if: ${{ inputs.verify_deploy_server }}
-        env:
-          SERVER_API_VERSION_URL: ${{ inputs.server_api_version_url }}
-          CANDIDATE_SOURCE_SHA: ${{ inputs.candidate_source_sha }}
-        run: |
-          set -euo pipefail
-          test -n "$SERVER_API_VERSION_URL"
-          node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/release/verify-loaded-release-revision.mjs" \
-            --url "$SERVER_API_VERSION_URL" \
-            --expected-source-sha "$CANDIDATE_SOURCE_SHA"
-
   resolve_validation_profile:
     name: Resolve bounded validation profile
-    needs: [verify_candidate]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
     outputs:
+      any_suite_selected: ${{ steps.profile.outputs.any_suite_selected }}
       run_installers_smoke: ${{ steps.profile.outputs.run_installers_smoke }}
       run_binary_smoke: ${{ steps.profile.outputs.run_binary_smoke }}
       run_cli_update_continuity: ${{ steps.profile.outputs.run_cli_update_continuity }}
@@ -263,8 +186,8 @@ jobs:
           VALIDATION_PROFILE: ${{ inputs.validation_profile }}
           INCLUDE_VALIDATION_SUITES: ${{ inputs.include_validation_suites }}
           WAIVE_VALIDATION_SUITES: ${{ inputs.waive_validation_suites }}
-          CANDIDATE_CLI_VERSION: ${{ needs.verify_candidate.outputs.cli_verified == 'true' && inputs.candidate_cli_version || '' }}
-          CANDIDATE_SERVER_VERSION: ${{ needs.verify_candidate.outputs.server_verified == 'true' && inputs.candidate_server_version || '' }}
+          CANDIDATE_CLI_VERSION: ${{ inputs.candidate_cli_version }}
+          CANDIDATE_SERVER_VERSION: ${{ inputs.candidate_server_version }}
           RELEASE_CHANNEL: ${{ inputs.channel }}
           RISK_CLI_UPGRADE: ${{ inputs.risk_cli_upgrade }}
           RISK_SESSION_CONTINUITY: ${{ inputs.risk_session_continuity }}
@@ -286,8 +209,8 @@ jobs:
 
   verify:
     name: Verify (tests.yml)
-    needs: [verify_candidate, resolve_validation_profile]
-    if: ${{ !cancelled() && needs.resolve_validation_profile.result == 'success' }}
+    needs: [resolve_validation_profile]
+    if: ${{ !cancelled() && needs.resolve_validation_profile.result == 'success' && needs.resolve_validation_profile.outputs.any_suite_selected == 'true' }}
     permissions:
       contents: read
       actions: read
@@ -310,18 +233,18 @@ jobs:
       run_release_contracts: false
       run_installers_smoke: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_installers_smoke) }}
       installers_channel: ${{ inputs.channel == 'production' && 'stable' || inputs.channel == 'dev' && 'dev' || 'preview' }}
-      installers_source: ${{ needs.verify_candidate.outputs.cli_verified == 'true' && 'published-tag' || 'published-channel' }}
-      installers_ref: ${{ needs.verify_candidate.outputs.cli_verified == 'true' && format('cli-v{0}', inputs.candidate_cli_version) || '' }}
+      installers_source: ${{ inputs.candidate_cli_version != '' && 'published-tag' || 'published-channel' }}
+      installers_ref: ${{ inputs.candidate_cli_version != '' && format('cli-v{0}', inputs.candidate_cli_version) || '' }}
       run_binary_smoke: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_binary_smoke) }}
       run_build_smoke: false
       run_cli_update_continuity: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_cli_update_continuity) }}
-      cli_update_to_source: ${{ needs.verify_candidate.outputs.cli_verified == 'true' && 'published-tag' || 'local-build' }}
-      cli_update_to_ref: ${{ needs.verify_candidate.outputs.cli_verified == 'true' && format('cli-v{0}', inputs.candidate_cli_version) || '.' }}
+      cli_update_to_source: ${{ inputs.candidate_cli_version != '' && 'published-tag' || 'local-build' }}
+      cli_update_to_ref: ${{ inputs.candidate_cli_version != '' && format('cli-v{0}', inputs.candidate_cli_version) || '.' }}
       run_daemon_continuity: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_daemon_continuity) }}
       run_session_continuity: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_session_continuity) }}
       run_release_assets_docker: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_release_assets_docker) }}
-      relay_upgrade_to_source: ${{ needs.verify_candidate.outputs.server_verified == 'true' && 'published-tag' || 'local-build' }}
-      relay_upgrade_to_ref: ${{ needs.verify_candidate.outputs.server_verified == 'true' && format('server-v{0}', inputs.candidate_server_version) || '.' }}
+      relay_upgrade_to_source: ${{ inputs.candidate_server_version != '' && 'published-tag' || 'local-build' }}
+      relay_upgrade_to_ref: ${{ inputs.candidate_server_version != '' && format('server-v{0}', inputs.candidate_server_version) || '.' }}
       run_self_host_systemd: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_systemd) }}
       run_self_host_launchd: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_launchd) }}
       run_self_host_schtasks: ${{ fromJSON(needs.resolve_validation_profile.outputs.run_self_host_schtasks) }}
@@ -330,7 +253,7 @@ jobs:
   product_results:
     name: Project independent product results from verified artifacts and shared suites
     needs: [verify_candidate, resolve_validation_profile, verify]
-    if: ${{ !cancelled() && needs.resolve_validation_profile.result == 'success' }}
+    if: ${{ !cancelled() && needs.resolve_validation_profile.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'failure' || (needs.verify.result == 'skipped' && needs.resolve_validation_profile.outputs.any_suite_selected == 'false')) }}
     runs-on: ubuntu-24.04
     outputs:
       cli_verified: ${{ steps.products.outputs.cli_verified }}
@@ -374,4 +297,12 @@ jobs:
             suiteResults: JSON.parse(process.env.SUITE_RESULTS),
           });
           appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(result).map(([key, value]) => `${key}_verified=${value}\n`).join(''));
+          if (process.env.RUNNER_TEMP) appendFileSync(`${process.env.RUNNER_TEMP}/release-validation-results.json`, JSON.stringify(result));
           NODE
+      - name: Upload independent product verdicts
+        if: ${{ github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release-verify.yml@{1}', github.repository, github.ref) }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-validation-results
+          path: ${{ runner.temp }}/release-validation-results.json
+          if-no-files-found: error

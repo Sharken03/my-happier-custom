@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { render } from 'ink';
 import type { ComponentType } from 'react';
 import { resolveAgentIdFromFlavor } from '@happier-dev/agents';
+import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import { readPendingLocalId, type BackendTargetRefV1 } from '@happier-dev/protocol';
 
 import type { ApiClient } from '@/api/api';
@@ -389,6 +390,7 @@ export async function runStandardAcpProvider(
     supportsInFlightSteer: () => runtimeForInFlightSteer?.supportsInFlightSteer?.() === true,
     isTurnInFlight: () => runtimeForInFlightSteer?.isTurnInFlight?.() === true,
     isProviderNativeCommand: (text) => runtimeForInFlightSteer?.isProviderNativeCommand?.(text) ?? false,
+    isLocallyAnsweredCommand: (text) => describeProviderAccountSlashCommand(config.flavor, text, config.providerName) !== null,
     listSkills: () => runtimeForInFlightSteer?.listSkills?.() ?? Promise.resolve({ supported: false, skills: [] }),
     listVendorPlugins: () => runtimeForInFlightSteer?.listVendorPlugins?.() ?? Promise.resolve({ supported: false, vendorPlugins: [] }),
     steerText: async (
@@ -820,15 +822,10 @@ export async function runStandardAcpProvider(
           runtime,
           isStarted,
           reportTerminalFailure: (failure) => {
-            // A rejected model choice is final for that choice, so the chat gets one notice;
-            // the synchronizer then clears the choice and the provider keeps its model.
-            if (failure.kind !== 'model') return;
-            const reason = (failure.error instanceof Error ? failure.error.message : String(failure.error))
-              .split('\n')[0].slice(0, 300);
-            session.sendSessionEvent({
-              type: 'message',
-              message: `Could not switch to model ${failure.requested}: ${reason}. The chat keeps its current model.`,
-            });
+            const control = failure.kind === 'model' ? 'model' : `configuration option ${failure.configId}`;
+            const message = `Could not apply ${control} "${failure.requested}". ${config.formatPromptErrorMessage(failure.error)}`;
+            messageBuffer.addMessage(message, 'status');
+            session.sendSessionEvent({ type: 'message', message });
           },
         });
         rebindOverrideSynchronizerSession = synchronizer.rebindSession;

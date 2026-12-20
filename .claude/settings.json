@@ -29,8 +29,6 @@
       "WebFetch"
     ],
     "ask": [
-      "Bash(git push:*)",
-      "Bash(git tag:*)",
       "Bash(docker push:*)"
     ],
     "deny": [

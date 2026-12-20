@@ -17,6 +17,7 @@ import { resolveTerminalSpawnOptions, TERMINAL_HOST_DISPLAY_NAMES } from '@/sync
 import { normalizeSessionAuthoringConnectedServices } from '@/sync/domains/sessionAuthoring/sessionAuthoringNormalization';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveNewSessionServerTarget } from '@/sync/domains/server/selection/serverSelectionResolver';
+import { readNonBlankPath } from '@/utils/path/pathUtils';
 import { getMissingRequiredConfigEnvVarNames } from '@/utils/profiles/profileConfigRequirements';
 import type { SecretChoiceByProfileIdByEnvVarName } from '@/utils/secrets/secretRequirementApply';
 import { getBuiltInProfile } from '@/sync/domains/profiles/profileUtils';
@@ -34,7 +35,7 @@ import type { NewSessionPromptStore } from '@/components/sessions/new/hooks/scre
 import type { UseMachineEnvPresenceResult } from '@/hooks/machine/useMachineEnvPresence';
 import { getMachineCapabilitiesSnapshot } from '@/hooks/server/useMachineCapabilitiesCache';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
-import { buildBackendTargetKey, SPAWN_SESSION_ERROR_CODES, type ActionOperationSnapshotV1, type BackendTargetRefV1, type WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol';
+import { buildBackendTargetKey, readFirstMessageTitle, SPAWN_SESSION_ERROR_CODES, type ActionOperationSnapshotV1, type BackendTargetRefV1, type WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol';
 import type { SessionSpawnSourceContextV1 } from '@happier-dev/protocol';
 import { parsePermissionIntentAlias } from '@happier-dev/agents';
@@ -210,7 +211,7 @@ function buildNewSessionLaunchScopeKey(params: Readonly<{
     return [
         `machine:${normalizeLaunchScopePart(params.machineId)}`,
         `server:${normalizeLaunchScopePart(params.serverId)}`,
-        `path:${normalizeLaunchScopePart(params.selectedPath)}`,
+        `path:${params.selectedPath}`,
         `profiles:${params.useProfiles ? 'on' : 'off'}`,
         `profile:${normalizeLaunchScopePart(params.selectedProfileId)}`,
     ].join('|');
@@ -397,10 +398,7 @@ export function useCreateNewSession(params: Readonly<{
         const requestedPath = typeof current.getRequestedPath === 'function'
             ? current.getRequestedPath()
             : current.selectedPath;
-        const effectiveSelectedPath = (typeof requestedPath === 'string'
-            ? requestedPath
-            : current.selectedPath).trim();
-        const trimmedEffectiveSelectedPath = effectiveSelectedPath;
+        const effectiveSelectedPath = typeof requestedPath === 'string' ? requestedPath : current.selectedPath;
         let rollbackActualPath: string | null = null;
         let rollbackServerId: string | null = current.targetServerId ?? null;
         let confirmedCreatedSessionId: string | null = null;
@@ -412,7 +410,7 @@ export function useCreateNewSession(params: Readonly<{
             Modal.alert(t('common.error'), t('newSession.noMachineSelected'));
             return;
         }
-        if (trimmedEffectiveSelectedPath.length === 0) {
+        if (!readNonBlankPath(effectiveSelectedPath)) {
             Modal.alert(t('common.error'), t('newSession.noPathSelected'));
             return;
         }
@@ -472,7 +470,7 @@ export function useCreateNewSession(params: Readonly<{
             const launchScopeKey = buildNewSessionLaunchScopeKey({
                 machineId: current.selectedMachineId,
                 serverId: resolvedTargetServerId,
-                selectedPath: trimmedEffectiveSelectedPath,
+                selectedPath: effectiveSelectedPath,
                 useProfiles: current.useProfiles,
                 selectedProfileId: current.useProfiles ? current.selectedProfileId : null,
             });
@@ -481,9 +479,9 @@ export function useCreateNewSession(params: Readonly<{
                 const latestRequestedPath = typeof latest.getRequestedPath === 'function'
                     ? latest.getRequestedPath()
                     : latest.selectedPath;
-                const latestEffectiveSelectedPath = (typeof latestRequestedPath === 'string'
+                const latestEffectiveSelectedPath = typeof latestRequestedPath === 'string'
                     ? latestRequestedPath
-                    : latest.selectedPath).trim();
+                    : latest.selectedPath;
                 const latestTargetServerId = typeof latest.targetServerId === 'string' ? latest.targetServerId.trim() : '';
                 const latestSnapshot = getActiveServerSnapshot();
                 const latestAllowedTargetServerIds = Array.isArray(latest.allowedTargetServerIds)
@@ -927,7 +925,7 @@ export function useCreateNewSession(params: Readonly<{
                         argsText: resolvedInitialMessage.rest,
                     })).trim();
                 } else if (resolvedInitialMessage.kind === 'send') {
-                    daemonFirstTurnText = resolvedInitialMessage.text.trim();
+                    daemonFirstTurnText = resolvedInitialMessage.text.trim() ? resolvedInitialMessage.text.trimEnd() : '';
                 }
             }
             let handedFirstTurnToDaemon = false;
@@ -962,7 +960,7 @@ export function useCreateNewSession(params: Readonly<{
                     return;
                 }
                 actualPath = checkoutResult.path;
-                const sessionPath = checkoutResult.sessionPath.trim() || trimmedEffectiveSelectedPath;
+                const sessionPath = readNonBlankPath(checkoutResult.sessionPath) ?? effectiveSelectedPath;
                 spawnDirectoryForFolderAssignment = sessionPath;
                 rollbackActualPath = actualPath;
 
@@ -1476,9 +1474,11 @@ export function useCreateNewSession(params: Readonly<{
                     );
                 }
 
-                const firstTurnTextForRoute = handedFirstTurnToDaemon
-                    ? daemonFirstTurnText
-                    : initialMessageText.trim();
+                const firstTurnInput = handedFirstTurnToDaemon ? daemonFirstTurnText : initialMessageText;
+                const firstTurnBody = readFirstMessageTitle(firstTurnInput)?.body ?? firstTurnInput;
+                // Project exactly what the delivery path sends: the daemon admits the body as is,
+                // while the UI follow-up trims it.
+                const firstTurnTextForRoute = handedFirstTurnToDaemon ? firstTurnBody : firstTurnBody.trim();
                 if (firstTurnTextForRoute && !preserveLaunchAttemptForFirstTurnRetry) {
                     const state = storage.getState();
                     const session = state.sessions[createdSessionId] ?? null;

@@ -8,6 +8,8 @@ import { sync } from '@/sync/sync';
 import { canSteerUserMessageNow, supportsInFlightSteerUserMessage } from '@/sync/domains/session/control/submitMode';
 import { getPendingMaterializingKey, getPendingMessageSendPresentation, sendPendingMessageWithIntent } from './pendingMessageSendActions';
 import { Modal } from '@/modal';
+import { isPrimaryModifierWebMouseEvent } from '@/keyboard/runtime';
+import { confirmPrimaryModifierConfirmationBypass } from '@/components/ui/interaction/primaryModifierConfirmationBypass';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { Text } from '@/components/ui/text/Text';
@@ -53,11 +55,34 @@ import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestrati
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { useTemporaryCopyFeedback } from '@/components/ui/copy/useTemporaryCopyFeedback';
 import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { SessionMessageMedia } from '@/components/sessions/sessionMedia/SessionMessageMedia';
+import { parseSessionMediaMessageMeta } from '@/sync/domains/sessionMedia/sessionMediaMessageMeta';
+import { readPendingMessageMeta, resolvePendingMessageDisplayText } from './pendingMessageDisplayText';
 
 function getPendingText(message: PendingMessage | DiscardedPendingMessage): string {
-    const raw = (message.displayText ?? message.text) ?? '';
-    return String(raw);
+    return resolvePendingMessageDisplayText(message);
 }
+
+/** The queued utterance's attachments, painted by the same owner as its committed row. */
+const PendingMessageMedia = React.memo(function PendingMessageMedia(props: Readonly<{
+    sessionId: string;
+    meta: unknown;
+    canOpenFiles: boolean;
+    canPreviewMedia: boolean;
+}>) {
+    const media = React.useMemo(() => parseSessionMediaMessageMeta(props.meta), [props.meta]);
+    if (media.inlineImages.length === 0 && media.unavailableMedia.length === 0 && media.legacyAttachments === null) {
+        return null;
+    }
+    return (
+        <SessionMessageMedia
+            sessionId={props.sessionId}
+            media={media}
+            canOpenFiles={props.canOpenFiles}
+            canPreviewMedia={props.canPreviewMedia}
+        />
+    );
+});
 
 async function copyPendingMessageText(message: PendingMessage | DiscardedPendingMessage): Promise<boolean> {
     const text = getPendingText(message).trim();
@@ -166,6 +191,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     pendingMessages: PendingMessage[];
     discardedMessages: DiscardedPendingMessage[];
     onEditPendingMessage?: (request: PendingMessageEditRequest) => void | Promise<void>;
+    /** Transcript interaction capabilities, as the committed row receives them. Absent = fail closed. */
+    canOpenFiles?: boolean;
+    canPreviewMedia?: boolean;
     /**
      * The painted height of one queued utterance's message bubble, reported on every layout of a
      * FULLY painted bubble. The transcript carries it to the committed row that replaces this one
@@ -176,6 +204,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const contentMaxWidth = useLayoutMaxWidth();
+    const canOpenFiles = props.canOpenFiles === true;
+    const canPreviewMedia = props.canPreviewMedia === true;
     const session = useSession(props.sessionId);
     const pendingInputServerId = session?.serverId ?? resolvePreferredServerIdForSessionId(props.sessionId);
     const serverFeaturesSnapshot = useServerFeaturesSnapshotForServerId(pendingInputServerId ?? null, {
@@ -378,14 +408,14 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         }
     }, [canReorderPendingMessages, props.pendingMessages, props.sessionId]);
 
-    const handleRemove = React.useCallback(async (pendingId: string) => {
+    const handleRemove = React.useCallback(async (pendingId: string, primaryModifier = false) => {
         if (removeActionInFlightRef.current[pendingId]) return;
         removeActionInFlightRef.current = { ...removeActionInFlightRef.current, [pendingId]: true };
         try {
-            const confirmed = await Modal.confirm(
+            const confirmed = await confirmPendingRemoval(
+                primaryModifier,
                 t('session.pendingMessages.removeConfirm.title'),
                 t('session.pendingMessages.removeConfirm.body'),
-                { confirmText: t('common.remove'), destructive: true },
             );
             if (!confirmed) return;
             try {
@@ -432,12 +462,12 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         }
     }, [setPendingMaterializing]);
 
-    const handleRemoveDelivery = React.useCallback(async (message: PendingMessage) => {
+    const handleRemoveDelivery = React.useCallback(async (message: PendingMessage, primaryModifier = false) => {
         await runPendingDeliveryAction(message, async () => {
-            const confirmed = await Modal.confirm(
+            const confirmed = await confirmPendingRemoval(
+                primaryModifier,
                 t('session.pendingMessages.removeConfirm.title'),
                 t('session.pendingMessages.removeConfirm.body'),
-                { confirmText: t('common.remove'), destructive: true },
             );
             if (!confirmed) return;
             try {
@@ -518,13 +548,18 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         });
     }, [pendingInputInterruptAndRun, runPendingDeliveryAction]);
 
-    const handlePendingSend = React.useCallback(async (message: PendingMessage, deliveryIntent: 'steer_now' | 'interrupt_and_send') => {
+    const handlePendingSend = React.useCallback(async (
+        message: PendingMessage,
+        deliveryIntent: 'steer_now' | 'interrupt_and_send',
+        primaryModifier = false,
+    ) => {
         await runPendingDeliveryAction(message, () => sendPendingMessageWithIntent({
-            sessionId: props.sessionId, session, message, deliveryIntent,
+            sessionId: props.sessionId, session, message, deliveryIntent, primaryModifier,
         }));
     }, [props.sessionId, session, runPendingDeliveryAction]);
     const handleSteerNow = React.useCallback((message: PendingMessage) => handlePendingSend(message, 'steer_now'), [handlePendingSend]);
-    const handleSendNow = React.useCallback((message: PendingMessage) => handlePendingSend(message, 'interrupt_and_send'), [handlePendingSend]);
+    const handleSendNow = React.useCallback((message: PendingMessage, primaryModifier = false) =>
+        handlePendingSend(message, 'interrupt_and_send', primaryModifier), [handlePendingSend]);
 
     const handleRequeueDiscarded = React.useCallback(async (pendingId: string) => {
         try {
@@ -534,11 +569,11 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         }
     }, [props.sessionId]);
 
-    const handleRemoveDiscarded = React.useCallback(async (pendingId: string) => {
-        const confirmed = await Modal.confirm(
+    const handleRemoveDiscarded = React.useCallback(async (pendingId: string, primaryModifier = false) => {
+        const confirmed = await confirmPendingRemoval(
+            primaryModifier,
             t('session.pendingMessages.discarded.removeConfirm.title'),
             t('session.pendingMessages.discarded.removeConfirm.body'),
-            { confirmText: t('common.remove'), destructive: true },
         );
         if (!confirmed) return;
         try {
@@ -552,8 +587,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const handleSteerDiscardedNow = React.useCallback((message: DiscardedPendingMessage) => sendPendingMessageWithIntent({
         sessionId: props.sessionId, session, message, deliveryIntent: 'steer_now',
     }), [props.sessionId, session]);
-    const handleSendDiscardedNow = React.useCallback((message: DiscardedPendingMessage) => sendPendingMessageWithIntent({
-        sessionId: props.sessionId, session, message, deliveryIntent: 'interrupt_and_send',
+    const handleSendDiscardedNow = React.useCallback((message: DiscardedPendingMessage, primaryModifier = false) => sendPendingMessageWithIntent({
+        sessionId: props.sessionId, session, message, deliveryIntent: 'interrupt_and_send', primaryModifier,
     }), [props.sessionId, session]);
 
     const renderMessage = React.useCallback((args: {
@@ -725,16 +760,16 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                     }
                 }}
                 items={menuItems}
-                onSelect={async (itemId) => {
+                onSelect={async (itemId, selection) => {
                     setOpenMenuKey(null);
                     if (itemId === 'copy') await copyPendingMessageText(message);
                     if (itemId === 'continueWaiting') return;
                     if (itemId === 'edit') await handleEdit(message);
                     if (itemId === 'remove') {
                         if (usesDeliveryResolutionActions) {
-                            await handleRemoveDelivery(message);
+                            await handleRemoveDelivery(message, selection?.primaryModifier);
                         } else {
-                            await handleRemove(message.id);
+                            await handleRemove(message.id, selection?.primaryModifier);
                         }
                     }
                     if (itemId === 'retrySend') await handleRetrySend(message);
@@ -745,7 +780,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         await handleInterruptAndRun(message, transientAction);
                     }
                     if (itemId === 'steerNow') await handleSteerNow(message);
-                    if (itemId === 'sendNow') await handleSendNow(message);
+                    if (itemId === 'sendNow') await handleSendNow(message, selection?.primaryModifier);
                 }}
                 popoverAnchor={menuAnchor}
                 placement="auto-vertical"
@@ -810,6 +845,12 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     {text}
                                 </Text>
                             )}
+                            <PendingMessageMedia
+                                sessionId={props.sessionId}
+                                meta={readPendingMessageMeta(message)}
+                                canOpenFiles={canOpenFiles}
+                                canPreviewMedia={canPreviewMedia}
+                            />
                             {isCollapsible ? (
                                 <Pressable
                                     onPress={(e: any) => {
@@ -983,7 +1024,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                         testID={`pendingMessages.remove:${message.id}`}
                                         accessibilityLabel={t('common.remove')}
                                         icon="trash"
-                                        onPress={() => handleRemoveDelivery(message)}
+                                        onPress={(event) => handleRemoveDelivery(message, isPrimaryModifierWebMouseEvent(event))}
                                         tone="destructive"
                                         disabled={deliveryActionBusy}
                                     />
@@ -993,7 +1034,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                         testID={`pendingMessages.remove:${message.id}`}
                                         accessibilityLabel={t('common.remove')}
                                         icon="trash"
-                                        onPress={() => handleRemove(message.id)}
+                                        onPress={(event) => handleRemove(message.id, isPrimaryModifierWebMouseEvent(event))}
                                         tone="destructive"
                                         disabled={deliveryActionBusy}
                                     />
@@ -1011,7 +1052,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                         testID={`pendingMessages.remove:${message.id}`}
                                         accessibilityLabel={t('common.remove')}
                                         icon="trash"
-                                        onPress={() => handleRemove(message.id)}
+                                        onPress={(event) => handleRemove(message.id, isPrimaryModifierWebMouseEvent(event))}
                                         tone="destructive"
                                     />
                                 ) : null}
@@ -1028,7 +1069,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                         testID={`pendingMessages.sendNow:${message.id}`}
                                         accessibilityLabel={sendNowActionLabel}
                                         icon="paper-plane"
-                                        onPress={() => handleSendNow(message)}
+                                        onPress={(event) => handleSendNow(message, isPrimaryModifierWebMouseEvent(event))}
                                     />
                                 ) : null}
                             </View>
@@ -1050,6 +1091,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             />
         );
     }, [
+        canOpenFiles,
+        canPreviewMedia,
         canSteerNow,
         canReorderPendingMessages,
         paintsMessageActionRow,
@@ -1125,13 +1168,13 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                     }
                 }}
                 items={menuItems}
-                onSelect={async (itemId) => {
+                onSelect={async (itemId, selection) => {
                     setOpenMenuKey(null);
                     if (itemId === 'copy') await copyPendingMessageText(message);
                     if (itemId === 'requeue') await handleRequeueDiscarded(message.id);
-                    if (itemId === 'remove') await handleRemoveDiscarded(message.id);
+                    if (itemId === 'remove') await handleRemoveDiscarded(message.id, selection?.primaryModifier);
                     if (itemId === 'steerNow') await handleSteerDiscardedNow(message);
-                    if (itemId === 'sendNow') await handleSendDiscardedNow(message);
+                    if (itemId === 'sendNow') await handleSendDiscardedNow(message, selection?.primaryModifier);
                 }}
                 popoverAnchor={menuAnchor}
                 placement="auto-vertical"
@@ -1174,6 +1217,12 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             <Text numberOfLines={collapsedLines} style={{ color: theme.colors.text.primary, ...Typography.default() }}>
                                 {text}
                             </Text>
+                            <PendingMessageMedia
+                                sessionId={props.sessionId}
+                                meta={readPendingMessageMeta(message)}
+                                canOpenFiles={canOpenFiles}
+                                canPreviewMedia={canPreviewMedia}
+                            />
                             <Text style={{ marginTop: 6, color: theme.colors.text.secondary, fontSize: 12, ...Typography.default('semiBold') }}>
                                 {t('session.pendingMessages.discarded.label')}
                             </Text>
@@ -1209,7 +1258,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     testID={`pendingMessages.discarded.remove:${message.id}`}
                                     accessibilityLabel={t('common.remove')}
                                     icon="trash"
-                                    onPress={() => handleRemoveDiscarded(message.id)}
+                                    onPress={(event) => handleRemoveDiscarded(message.id, isPrimaryModifierWebMouseEvent(event))}
                                     tone="destructive"
                                 />
                                 {canSteerNow ? (
@@ -1224,7 +1273,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     testID={`pendingMessages.discarded.sendNow:${message.id}`}
                                     accessibilityLabel={sendNowActionLabel}
                                     icon="paper-plane"
-                                    onPress={() => handleSendDiscardedNow(message)}
+                                    onPress={(event) => handleSendDiscardedNow(message, isPrimaryModifierWebMouseEvent(event))}
                                 />
                             </View>
                         ) : null}
@@ -1233,6 +1282,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             />
         );
     }, [
+        canOpenFiles,
+        canPreviewMedia,
         canSteerNow,
         collapsedLines,
         hoveredMessageId,
@@ -1454,9 +1505,18 @@ const PendingMessageCopyAction = React.memo(function PendingMessageCopyAction(pr
     );
 });
 
+async function confirmPendingRemoval(
+    primaryModifier: boolean,
+    title: string,
+    body: string,
+): Promise<boolean> {
+    if (primaryModifier) return await confirmPrimaryModifierConfirmationBypass();
+    return await Modal.confirm(title, body, { confirmText: t('common.remove'), destructive: true });
+}
+
 function IconAction(props: {
     icon: IconName;
-    onPress: () => void;
+    onPress: (event?: unknown) => void;
     accessibilityLabel: string;
     testID?: string;
     tone?: 'default' | 'destructive' | 'success';

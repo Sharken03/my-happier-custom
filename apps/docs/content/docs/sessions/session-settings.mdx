@@ -126,7 +126,7 @@ The root Session screen also contains the defaults that control how app-started 
 
 ### Terminal host for new sessions
 
-Choose whether supported app-started sessions use no terminal host, `tmux`, zellij, or Herdr. A per-machine override can replace the account default. Herdr and automatic presentation of supported server-backed sessions are available in Happier CLI 0.2.16 and later, including stable releases. Herdr selection requires an updated app as well as the CLI on the target machine.
+Choose whether supported app-started sessions use no terminal host, `tmux`, zellij, or Herdr. A per-machine override can replace the account default. Herdr and automatic presentation of supported server-backed sessions are available in Happier CLI 0.2.16 and later, including stable releases. Herdr selection requires an updated app as well as the CLI on the target machine. Development builds also offer **Herdr Core (hc)**, as the account default or a machine override, which hosts unified Claude sessions in a running herdr-core server; see [Herdr Core](/sessions/claude-unified-terminal#herdr-core).
 
 In development builds, machine details shows **Override account default**. With it off,
 new sessions inherit the account choice; the effective host remains visible. Turning it
@@ -235,6 +235,8 @@ The **Transcript** screen controls how session conversations are presented:
 - code and diff presentation
 
 This is a presentation layer. It does not change provider behavior or tool permissions.
+
+In development builds, **Hide suggested replies after you reply** (on by default) removes an agent message's suggested-reply buttons once you send any later message, including by tapping one of them. The agent's text stays. Turn the setting off and every earlier set of suggestions shows again.
 
 Some transcript-related defaults, such as transcript-storage defaults for new sessions, are still backend-aware. That means a built-in backend and a configured ACP backend can have different default behavior.
 

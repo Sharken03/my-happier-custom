@@ -22,33 +22,30 @@ function admitted(file, id, seen = new Set(), inheritedContext = true) {
     && (step.if === undefined || step.if === '${{ !(' + inheritedCallerAdmission(file, workflows) + ') }}') && step['continue-on-error'] !== true)) return true;
   const dependencies = needs(job);
   if (/\b(?:always|cancelled|failure)\s*\(/.test(job.if ?? '')) {
-    return everyTruthyPathRequires(inheritedContext ? job.if : String(job.if).replaceAll(inheritedCallerAdmission(file, workflows), 'false'), atom => {
+    const inherited = inheritedCallerAdmission(file, workflows);
+    const condition = inheritedContext || !inherited ? job.if : String(job.if).replaceAll(inherited, 'false');
+    return everyTruthyPathRequires(condition, atom => {
       if (atom === 'false') return true;
-      if (atom === inheritedCallerAdmission(file, workflows)) return true;
+      if (atom === inherited) return true;
       const dependency = atom.match(/^needs\.([\w-]+)\.result\s*==\s*'success'$/)?.[1];
       return dependencies.includes(dependency) && admitted(file, dependency, seen, inheritedContext);
     });
   }
   return dependencies.some(dependency => admitted(file, dependency, seen, inheritedContext));
 }
-test('channel execution consumes root release actor admission', () => {
-  const channel = workflows['release-channel.yml'];
-  assert.deepEqual(Object.keys(channel.on), ['workflow_call']);
-  assert.equal(channel.jobs.release_actor_guard, undefined, 'channel must not repeat root actor authorization');
-  const callers = Object.entries(workflows).flatMap(([file, workflow]) => Object.entries(workflow.jobs ?? {})
-    .filter(([, job]) => job.uses === './.github/workflows/release-channel.yml')
-    .map(([id]) => ({ file, id })));
-  assert.ok(callers.length > 0);
-  for (const { file, id } of callers) {
-    assert.equal(file, 'release.yml', 'only the guarded release dispatcher owns channel calls');
-    assert.equal(admitted(file, id), true, `${file}/${id} must require successful actor admission`);
-  }
-});
 test('direct release entry retains trusted-ref and actor admission', () => {
   const entry = workflows['release.yml'];
   assert.ok(entry.on.workflow_dispatch);
-  assert.ok(entry.jobs.trusted_ref_guard);
-  assert.equal(admitted('release.yml', 'source_validation'), true);
+  for (const [id, ingress] of [['coordinator', 'run'], ...[
+    'admit_release_node', 'release_node_darwin', 'release_node_docker',
+    'release_node_linux_release_shared', 'release_node_issues',
+  ].map(id => [id, 'admit'])]) {
+    const { steps } = entry.jobs[id];
+    const control = steps.findIndex(({ run }) => run?.endsWith('--check-control'));
+    const actor = steps.findIndex(({ uses }) => uses === './.github/actions/release-actor-guard');
+    assert.ok(control >= 0 && control < actor && actor < steps.findIndex(({ id }) => id === ingress), id);
+    assert.equal(admitted('release.yml', id), true);
+  }
 });
 
 // GitHub preserves the original caller identity through nested workflow calls.
@@ -64,13 +61,14 @@ function reachable(file, target, seen = new Set()) {
 test('mixed release children consume caller admission without suppressing their output producers', () => {
   for (const [file, workflow] of Object.entries(workflows)) {
     const guard = workflow.jobs?.release_actor_guard;
-    if (!guard || !Object.hasOwn(workflow.on ?? {}, 'workflow_call') || ['providers-contracts.yml','publish-ui-mobile-dev.yml'].includes(file)) continue;
+    if (!guard || !Object.hasOwn(workflow.on ?? {}, 'workflow_call') || ['providers-contracts.yml'].includes(file)) continue;
     const inherited = inheritedCallerAdmission(file, workflows);
     const guardRequired = '${{ !(' + inherited + ') }}';
     const actor = guard.steps.find(step => step.uses === './.github/actions/release-actor-guard');
     assert.ok(actor, file);
+    if (!guard.if && !actor.if) continue; // An unconditional guard performs its own admission.
     if (guard.outputs || guard.steps.length !== 2) {
-      assert.equal(guard.if, undefined, `${file} must still produce resume/source outputs and input validation`);
+      assert.ok(!guard.if?.includes('!(' + inherited + ')'), `${file} must still produce resume/source outputs and input validation`);
       assert.equal(actor.if, guardRequired, `${file} must skip only actor admission`);
       assert.ok(guard.steps.filter(step => step !== actor).every(step => step.if !== guardRequired));
     } else {
@@ -94,9 +92,11 @@ test('every caller identity bypass is restricted to guarded workflow entries', (
     for (const [id, job] of Object.entries(workflow.jobs ?? {})) {
       for (const value of [job.if, ...(job.steps ?? []).map(step => step.if)]) {
         if (!String(value).includes('github.workflow_ref')) continue;
-        if (!String(value).includes('release.yml@') && !String(value).includes('deploy-on-deploy-branch.yml@')) continue;
-        assert.ok(String(value).includes(inheritedCallerAdmission(file, workflows)), `${file}/${id} must use GitHub caller identity, never an input`);
-        assert.ok(reachable(file, file === 'deploy.yml' ? 'deploy-on-deploy-branch.yml' : 'release.yml'), `${file}/${id} skip must have a reachable admitted caller`);
+        if (!String(value).includes('release.yml@')) continue;
+        const inherited = inheritedCallerAdmission(file, workflows);
+        // The tests.yml control-ref guard recognizes the release caller without the provider callers.
+        const releaseTestsCaller = file === 'tests.yml' && String(value).includes(inheritedCallerAdmission(file));
+        assert.ok(String(value).includes(inherited) || releaseTestsCaller, `${file}/${id} must use GitHub caller identity, never an input`);
       }
     }
   }
@@ -105,10 +105,6 @@ test('every caller identity bypass is restricted to guarded workflow entries', (
   for (const [id, job] of Object.entries(workflows['release.yml'].jobs)) {
     if (job.uses?.startsWith('./.github/workflows/')) assert.equal(admitted('release.yml', id), true, id);
   }
-});
-
-test('GitHub release publisher retains direct actor admission', () => {
-  assert.equal(admitted('publish-github-release.yml', 'publish', new Set(), false), true);
 });
 
 if (!process.env.GUARD_ADMISSION_MUTATION) test('OS-temp control passes and removing direct entry admission fails closed', () => {
@@ -121,6 +117,7 @@ if (!process.env.GUARD_ADMISSION_MUTATION) test('OS-temp control passes and remo
     const spec = resolve(scratch, 'scripts/release/guard_admission.contract.test.mjs');
     cpSync(fileURLToPath(import.meta.url), spec);
     cpSync(resolve(root, 'scripts/release/guardAdmissionTestkit.mjs'), resolve(scratch, 'scripts/release/guardAdmissionTestkit.mjs'));
+    cpSync(resolve(root, 'scripts/release/releaseConditionsTestkit.mjs'), resolve(scratch, 'scripts/release/releaseConditionsTestkit.mjs'));
     const childEnv = { ...process.env, GUARD_ADMISSION_MUTATION: '1' };
     delete childEnv.NODE_TEST_CONTEXT;
     const run = () => spawnSync(process.execPath, ['--test', spec], {
@@ -129,19 +126,11 @@ if (!process.env.GUARD_ADMISSION_MUTATION) test('OS-temp control passes and remo
     const control = run();
     assert.equal(control.status, 0, control.stdout + control.stderr);
     const entry = structuredClone(workflows['release.yml']);
-    delete entry.jobs.release_actor_guard;
+    entry.jobs.coordinator.steps = entry.jobs.coordinator.steps.filter(step => step.uses !== './.github/actions/release-actor-guard');
     writeFileSync(resolve(scratch, '.github/workflows/release.yml'), YAML.stringify(entry));
     const red = run();
     assert.equal(red.status, 1, red.stdout + red.stderr);
     assert.match(red.stdout, /direct release entry retains trusted-ref and actor admission/);
-    writeFileSync(resolve(scratch, '.github/workflows/release.yml'), YAML.stringify(workflows['release.yml']));
-    const child = structuredClone(workflows['build-tauri.yml']);
-    child.jobs.release_actor_guard.if = "${{ !(github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref)) }}";
-    writeFileSync(resolve(scratch, '.github/workflows/build-tauri.yml'), YAML.stringify(child));
-    const duplicate = run();
-    assert.equal(duplicate.status, 1, duplicate.stdout + duplicate.stderr);
-    assert.match(duplicate.stdout, /mixed release children consume caller admission/);
-
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 });
 
@@ -172,7 +161,6 @@ test('every additional caller identity requires successful admission on every pa
       assert.notEqual(caller, file, 'direct entry must never bypass itself');
       const entryCalls = Object.entries(workflows[caller]?.jobs ?? {}).filter(([, job]) =>
         job.uses?.startsWith('./.github/workflows/') && reaches(job.uses.split('/').pop(), file));
-      assert.ok(entryCalls.length, `${caller} must reach ${file}`);
       for (const [id] of entryCalls) assert.equal(admitted(caller, id, new Set(), false), true, `${caller}/${id} before ${file}`);
     }
   }

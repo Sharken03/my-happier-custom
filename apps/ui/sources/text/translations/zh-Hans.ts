@@ -721,7 +721,9 @@ export const zhHans: TranslationStructure = {
         switchToPlan: ({ plan }: { plan: string }) => `切换到 ${plan}`,
         planPricePerMonth: ({ price }: { price: string }) => `每月 ${price}`,
         billedMonthly: ({ days }: { days: number }) =>
-            `按月计费。如果你取消，历史记录会在 ${days} 天内保持你套餐的限额，之后适用免费套餐的限额。`,
+            `按月计费，取消前会自动续订。如果你取消，历史记录会在 ${days} 天内保持你套餐的限额，之后适用免费套餐的限额。`,
+        termsOfUse: '使用条款',
+        termsOfUseEula: '使用条款 (EULA)',
         storePurchaseUnavailable: '暂时无法在此应用中购买套餐。',
         memberTitle: '你的套餐',
         thankYouName: ({ name }: { name: string }) => `谢谢你，${name}。`,
@@ -839,7 +841,16 @@ export const zhHans: TranslationStructure = {
         thanksTitle: '谢谢你。',
         thanksNumberLine: ({ number }: { number: string }) => `支持者编号 ${number}`,
         thanksBody: ({ number }: { number: string }) => `你是第 ${number} 号支持者。礼包永久属于你。`,
-        contributorThanksBody: ({ number }: { number: string }) => `你是第 ${number} 号贡献者。这张卡来自你被合并的拉取请求，永久属于你。`,
+        contributorHeadline: 'Happier 贡献者',
+        contributorBody: '感谢你和我们一起打造 Happier。你合并的拉取请求为你赢得了这张永久通行证和所有 Supporter 权益：',
+        contributorPerkNumber: '贡献者编号',
+        contributorPerkRing: '银色头像光环',
+        contributorPerkIcons: '备用应用图标',
+        contributorPerkListed: '贡献者页面',
+        contributorPerkDiscord: 'Discord 身份组',
+        contributorPerkExport: '通行证导出与 Wallet',
+        contributorRingTitle: '贡献者光环',
+        viewContributorsPage: '查看贡献者页面',
         thanksRingHint: '和你一起工作的人会在你头像周围看到一圈低调的光环。你可以随时关闭它。',
         done: '完成',
         creditsTitle: '致谢',
@@ -1505,6 +1516,11 @@ export const zhHans: TranslationStructure = {
     moreActions: "更多操作",
     moreActionsHint: "打开包含更多操作的菜单",
     cancel: "取消",
+    primaryModifierBypassWarning: {
+        title: '警告',
+        body: ({ modifier }: { modifier: string }) => `按住 ${modifier} 并点击此控件将绕过确认。你只需在此设备上确认一次。它适用于停止会话、移除消息和立即发送消息。`,
+        acknowledge: '知道了',
+    },
     close: "关闭",
     minimizeWindow: "最小化窗口",
     maximizeWindow: "最大化窗口",
@@ -2792,6 +2808,7 @@ export const zhHans: TranslationStructure = {
       toggleSubtitleDefaultOn: "显示此服务账号的配额和重置时间。",
       noticeTitle: "关于账号状态",
       noticeBody: "从 Google 的账号服务读取用量。Google 并未正式支持第三方访问这些服务；是否启用由你自行决定。",
+      devinNoticeBody: "将 Devin CLI 登录凭据发送到 Devin 账户服务，以读取用量限额。",
       learnMore: "了解更多",
     },
     importAccounts: {
@@ -3823,6 +3840,7 @@ export const zhHans: TranslationStructure = {
 
   settingsDesktop: {
     nativeTitleBarTitle: '使用 Windows 标题栏',
+    windowControlsLoadFailed: '无法加载窗口控件设置。',
     nativeTitleBarSubtitle: '显示 Windows 标准窗口边框和控制按钮。',
     nativeTitleBarChangeFailed: '无法更改标题栏。请重试。',
     nativeTitleBarPersistenceFailed: '无法加载或保存标题栏偏好设置。请再次更改此设置以重试。',
@@ -4998,6 +5016,8 @@ export const zhHans: TranslationStructure = {
       large: "大",
       xlarge: "特大",
       xxlarge: "超特大",
+      huge: "巨大",
+      giant: "最大",
     },
     itemDensity: "项目密度",
     itemDensityDescription: "选择应用内列表行和设置项的显示大小",
@@ -6841,10 +6861,11 @@ export const zhHans: TranslationStructure = {
         selectionTagsPromptMessage: '用逗号分隔标签。',
         selectionTagsPlaceholder: '标签一, 标签二',
         selectionCancelA11yLabel: '取消会话选择',
-        selectionProgress: ({ completed, total }: { completed: number; total: number }) => `${completed} of ${total} complete`,
+        selectionProgress: ({ action, completed, total }: { action: string; completed: number; total: number }) => `${action} · ${completed}/${total}`,
         selectionCancelRunningA11yLabel: '取消所选会话操作',
-        selectionResult: ({ succeeded, failed, skipped }: { succeeded: number; failed: number; skipped: number }) => `${succeeded} succeeded, ${failed} failed, ${skipped} skipped`,
-        selectionDismissResultA11yLabel: '关闭所选会话操作结果',
+        selectionResult: ({ action, succeeded, failed, skipped, cancelled }: { action: string; succeeded: number; failed: number; skipped: number; cancelled: number }) => [action, ...[succeeded > 0 ? `完成 ${succeeded}` : null, failed > 0 ? `失败 ${failed}` : null, skipped > 0 ? `跳过 ${skipped}` : null, cancelled > 0 ? `已取消 ${cancelled}` : null].filter(Boolean)].join(' · '),
+        selectionStop: '停止',
+        selectionSelectFailed: '选择失败项',
         selectionConfirm: ({ action, count }: { action: string; count: number }) => `${action} ${count} selected ${count === 1 ? 'session' : 'sessions'}?`,
         selectionConfirmA11yLabel: ({ action }: { action: string }) => `Confirm ${action}`,
         selectionMoveSheetSourceLabel: ({ count }: { count: number }) => `${count} selected ${count === 1 ? 'session' : 'sessions'}`,
@@ -7063,6 +7084,7 @@ export const zhHans: TranslationStructure = {
     pendingRequests: "待处理请求",
     activity: "活动",
     thinking: "思考中",
+    thinkingGroupCount: ({ count }: { count: number }) => `思考 ×${count}`,
     thinkingSince: "思考开始时间",
     thinkingLevel: "思考级别",
     peerReportFrom: ({ name }: { name: string }) => `来自${name}的报告`,
@@ -7220,6 +7242,7 @@ export const zhHans: TranslationStructure = {
       title: "权限模式",
       effectiveLabel: ({ label }: { label: string }) => `生效：${label}`,
       nativeModeOverrides: ({ mode }: { mode: string }) => `智能体模式 ${mode} 优先于此权限设置。清除模式覆盖后即可使用权限设置。`,
+      agentDefaultPermissions: ({ agent }: { agent: string }) => `默认模式使用 ${agent} 的审批设置。`,
       default: "默认",
       readOnly: "只读",
       acceptEdits: "接受编辑",
@@ -7418,6 +7441,9 @@ export const zhHans: TranslationStructure = {
       more: ({ count }: { count: number }) => `+${count} 更多`,
       elapsedSeconds: ({ seconds }: { seconds: string }) => `${seconds}s`,
       unknownToolTitle: "工具",
+      autoApproved: "已自动批准",
+      autoReviewAsked: "自动审查请求确认",
+      autoReviewAskedNoRule: "请求确认：没有匹配的自动审查规则",
     },
     taskOutputView: {
       waitingForTask: "正在等待后台任务完成。",
@@ -7426,6 +7452,7 @@ export const zhHans: TranslationStructure = {
       stoppedCommandLabel: "已停止的命令",
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
       backgroundNotice: "已转入后台运行——此步骤不会等待其完成。",
       commandDiffTitle: "原始命令",
       commandDiffHint:
@@ -7582,9 +7609,6 @@ export const zhHans: TranslationStructure = {
       switchMode: "切换模式",
       taskOutput: "任务输出",
       taskStop: "停止任务",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `终端(命令: ${cmd})`,
@@ -8907,6 +8931,8 @@ settingsSession: {
         neverTitle: "从不",
         neverSubtitle: "隐藏会话记录消息下方的时间戳。",
       },
+      hideSuggestedRepliesTitle: "回复后隐藏建议回复",
+      hideSuggestedRepliesSubtitle: "在代理消息之后发送消息时，移除其回复按钮。关闭后将保留所有按钮。",
       messageActions: {
         groupTitle: '消息操作',
         groupFooter: '配置转录中的消息选择和转发操作。',
@@ -9735,6 +9761,8 @@ settingsSession: {
         },
       },
       conversationMode: "对话模式",
+      transcriptDelivery: "停止麦克风时",
+      transcriptDeliveryComposer: "插入消息输入框",
       conversationModeSubtitle: "直接写入会话，或使用中介并显式提交",
       conversation: {
         dictationMode: {
@@ -9754,7 +9782,7 @@ settingsSession: {
           silenceTitle: "静默超时（毫秒）",
           minSpeechTitle: "最短语音（毫秒）",
           pushToTalkTitle: "按键说话",
-          pushToTalkSubtitle: "此提供商会转写完成的录音，再次点按麦克风即可发送。如需免提，请选择设备或本地神经语音识别。",
+          pushToTalkSubtitle: "此提供商会转写完成的录音，再次点按麦克风即可停止录音。如需免提，请选择设备或本地神经语音识别。",
         },
         customBackendIdSubtitle: "输入自定义后端 ID。",
         searchBackendsPlaceholder: "搜索后端",
@@ -10099,6 +10127,12 @@ settingsSession: {
     crashReportsEnabled: "分享崩溃报告",
     dangerZone: "危险区域",
     logout: "登出",
+    signOutEverywhere: "在所有地方登出",
+    signOutEverywhereSubtitle: "登出所有其他设备和电脑。此设备保持登录。",
+    signOutEverywhereBody: "所有其他手机、浏览器和电脑都会被登出，需要重新登录，包括这台电脑上的 Happier CLI。此设备保持登录。\n\n如果你的账号有密钥，请先保存：被登出的设备会清除它。持有密钥的人仍然可以登录。",
+    signOutEverywhereDone: "已在其他所有地方登出",
+    signOutEverywhereDoneBody: "现在只有此设备仍处于登录状态。",
+    signOutEverywhereFailed: "无法确认其他设备是否已登出。请检查网络连接后重试。",
     logoutSubtitle: "登出并清除本地数据",
     logoutConfirm: "您确定要登出吗？请确保您已备份密钥！",
     encryptionUpdateFailed: "更新加密设置失败",
@@ -10122,12 +10156,6 @@ settingsSession: {
     needsRestart: "语言已更改",
     needsRestartMessage: "应用需要重启以应用新的语言设置。",
     restartNow: "立即重启",
-  },
-
-  connectButton: {
-    authenticate: "认证终端",
-    authenticateWithUrlPaste: "通过 URL 粘贴认证终端",
-    pasteAuthUrl: "粘贴来自您终端的认证 URL",
   },
 
   updates: {
@@ -10235,7 +10263,7 @@ settingsSession: {
       checking: "正在检查…",
       failedGeneric: "更新未完成，请重试。",
       remoteUnsupported: "这台机器无法远程更新其命令行工具。请在该机器上直接更新。",
-      archiveExpandedByteLimit: "下载的运行时超过了解压大小限制。请更新 Happier 后重试。",
+      archiveExpandedByteLimit: "下载的运行时超过了解压大小限制。",
       updateNotVerified: "更新已运行，但版本没有变化。",
       rolledBackLocal: "更新未能启动，因此这台电脑已恢复到之前的版本。",
       smokeFailed: "新版本无法在这台电脑上运行，因此没有任何更改。",
@@ -10443,6 +10471,9 @@ settingsSession: {
       rpcTargetUnavailable: "此机器的 RPC 不可用。",
       machineUnreachable: "无法连接到机器。",
       disabled: "守护进程配置已禁用终端支持。请启用后重启守护进程。",
+      disabledLocally: "此应用中的内嵌终端已关闭。如果 设置 → 功能 中有此选项，请将其开启。",
+      disabledOnServer: "此服务器上的内嵌终端不可用。请让服务器管理员检查是否支持并启用了此功能。",
+      disabledUnavailable: "此处无法使用内嵌终端。",
       notFound: "未找到终端会话。请尝试重启。",
       cwdDenied: "守护进程没有权限使用此工作目录。",
       spawnFailed: "无法启动终端进程。",
@@ -10491,6 +10522,7 @@ settingsSession: {
   },
 
   navigation: {
+      sessionDocumentTitle: ({ name }: { name: string }) => `Happier - ${name}`,
     // Navigation titles and screen headers
     connectTerminal: "连接终端",
     linkNewDevice: "链接新设备",
@@ -10965,10 +10997,14 @@ settingsSession: {
       renameFailed: "设备重命名失败",
       actions: {
         removeMachine: "移除设备",
-        removeMachineSubtitle:
-          "撤销此设备并将其从你的账号中移除。",
-        removeMachineConfirmBody:
-          "这将撤销此设备的访问权限（包括访问密钥与自动化分配）。你以后可以通过在 CLI 再次登录来重新连接。",
+        removeMachineSubtitle: "登出这台电脑，并将其从你的账号中移除。",
+        removeMachineConfirmBody: "这会让这台电脑登出你的账号，并删除它的访问密钥与自动化分配。它已下载的内容会保留。若要再次使用，请在 CLI 重新登录。",
+        removeMachineSubtitleStaysSignedIn: "将此设备从列表中移除。它仍保持登录。",
+        removeMachineConfirmBodyStaysSignedIn: "这会将这台电脑从列表中移除，并删除它的访问密钥与自动化分配。它不会被登出，并且可能再次出现在这里。若要登出，请先在那台电脑上运行 \"happier auth logout\"。",
+        removeMachineStillSignedIn: "仍处于登录状态",
+        removeMachineReplacedBody: "这台电脑还以替换了此设备的那台设备出现在你的列表中。若要登出它，请把那台设备也移除。",
+        removeMachineMaybeSignedIn: "这台电脑可能仍处于登录状态",
+        removeMachineUnknownBody: "它已从列表中移除，但我们无法确定它使用哪些登录。为确保安全，请在所有地方登出：所有其他手机、浏览器和电脑都需要重新登录，此设备保持登录。\n\n如果你的账号有密钥，请先保存。",
         removeMachineAlreadyRemoved:
           "此设备已从你的账号中移除。",
       },
@@ -11078,6 +11114,7 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryStopped: "提供商恢复已停止；不会自动重试",
         eventActionOpenLink: "打开链接",
         eventActionVerifyAccount: "验证帐号",
+        eventActionContinueWithHistory: "带着历史记录继续",
     runtimeConfigOutcomeAppliesBeforeNextMessage: "将在你下一条消息前生效",
     runtimeConfigOutcomeQueuedUntilReady: "已排队，等待就绪",
     runtimeConfigOutcomeAlreadySet: "已设置",

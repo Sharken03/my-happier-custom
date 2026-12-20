@@ -12,7 +12,7 @@ describe('resolveTranscriptRowPresentationKey', () => {
     } as const;
 
     it('starts with the font scale key', () => {
-        expect(resolveTranscriptRowPresentationKey(base).startsWith(resolveFontScaleKey())).toBe(true);
+        expect(resolveTranscriptRowPresentationKey(base).startsWith(resolveFontScaleKey(base.uiFontScale))).toBe(true);
     });
 
     // A row height measured in one chat font is not the height of that row in the other font.

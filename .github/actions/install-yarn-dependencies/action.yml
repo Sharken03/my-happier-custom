@@ -12,12 +12,17 @@ inputs:
       outside sharken/8t, so side-branch builds do not evict that branch's caches (10 GB limit).
     required: false
     default: 'true'
+  restore-only:
+    description: The caller runs its own install, so this action restores and installs nothing
+    required: false
+    default: 'false'
 
 runs:
   using: composite
   steps:
     - name: Resolve dependency cache identity
       id: runtime
+      if: inputs.restore-only != 'true'
       shell: bash
       env:
         INSTALL_ARGS: ${{ inputs.args }}
@@ -40,6 +45,7 @@ runs:
         echo "scope=${scope//,/+}" >> "$GITHUB_OUTPUT"
     - name: Restore installed dependencies
       id: dependencies
+      if: inputs.restore-only != 'true'
       uses: actions/cache/restore@v4
       with:
         path: |
@@ -100,7 +106,7 @@ runs:
         # Delegate that setup to the same workspace postinstall owners as a miss.
         node scripts/ci/refresh-workspace-postinstall.mjs ${{ inputs.args }}
     - name: Install dependencies with retry
-      if: steps.dependencies.outputs.cache-hit != 'true'
+      if: inputs.restore-only != 'true' && steps.dependencies.outputs.cache-hit != 'true'
       shell: bash
       env:
         # Same registry pin as yarn-install-with-retry.sh: dodge yarnpkg.com 5xx throttling.
@@ -114,11 +120,11 @@ runs:
     # the fingerprint travel together; a failure here skips the save rather than caching
     # a tree that no later run can verify.
     - name: Write the modules cache manifest
-      if: steps.dependencies.outputs.cache-hit != 'true' && inputs.save-cache != 'false'
+      if: inputs.restore-only != 'true' && steps.dependencies.outputs.cache-hit != 'true' && inputs.save-cache != 'false'
       shell: bash
       run: node scripts/ci/dependency-cache-manifest.mjs write
     - name: Save installed dependencies
-      if: steps.dependencies.outputs.cache-hit != 'true' && inputs.save-cache != 'false'
+      if: inputs.restore-only != 'true' && steps.dependencies.outputs.cache-hit != 'true' && inputs.save-cache != 'false'
       uses: actions/cache/save@v4
       with:
         path: |

@@ -35,6 +35,7 @@ export type TranscriptSessionCommonSettings = Pick<Settings,
     | 'transcriptStreamingPartialOutputEnabled'
     | 'transcriptStreamingSettleDelayMs'
     | 'transcriptStreamingSmoothingEnabled'
+    | 'transcriptHideSuggestedRepliesAfterReply'
     | 'transcriptToolCallsCollapsedPreviewCount'
     | 'transcriptToolCallsGroupShowBackground'
     | 'transcriptToolCallsGroupOpenMode'
@@ -52,6 +53,7 @@ export type TranscriptMessageDisplayCommon = Pick<TranscriptSessionCommonSetting
     | 'transcriptStreamingPartialOutputEnabled'
     | 'transcriptStreamingSettleDelayMs'
     | 'transcriptStreamingSmoothingEnabled'
+    | 'transcriptHideSuggestedRepliesAfterReply'
 > & Readonly<{
     workspacePath: string | null;
     /**
@@ -160,6 +162,7 @@ export function useTranscriptSessionCommon(sessionId: string): TranscriptSession
     const transcriptStreamingPartialOutputEnabled = useSetting('transcriptStreamingPartialOutputEnabled');
     const transcriptStreamingSettleDelayMs = useSetting('transcriptStreamingSettleDelayMs');
     const transcriptStreamingSmoothingEnabled = useSetting('transcriptStreamingSmoothingEnabled');
+    const transcriptHideSuggestedRepliesAfterReply = useSetting('transcriptHideSuggestedRepliesAfterReply');
     const transcriptToolCallsCollapsedPreviewCount = useSetting('transcriptToolCallsCollapsedPreviewCount');
     const transcriptToolCallsGroupShowBackground = useSetting('transcriptToolCallsGroupShowBackground');
     const transcriptToolCallsGroupOpenMode = useResolvedToolCallsGroupOpenMode();
@@ -197,6 +200,7 @@ export function useTranscriptSessionCommon(sessionId: string): TranscriptSession
             transcriptStreamingPartialOutputEnabled,
             transcriptStreamingSettleDelayMs,
             transcriptStreamingSmoothingEnabled,
+            transcriptHideSuggestedRepliesAfterReply,
             workspacePath,
         }), [
             debugInformationEnabled,
@@ -212,6 +216,7 @@ export function useTranscriptSessionCommon(sessionId: string): TranscriptSession
             transcriptStreamingPartialOutputEnabled,
             transcriptStreamingSettleDelayMs,
             transcriptStreamingSmoothingEnabled,
+            transcriptHideSuggestedRepliesAfterReply,
             workspacePath,
         ]);
 

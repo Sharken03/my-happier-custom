@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isPrimaryModifierWebMouseEvent } from '@/keyboard/runtime';
 import { Platform, Pressable, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
@@ -204,7 +205,10 @@ function isPrimaryWebActivationEvent(event: WebMouseDownActivationEvent): boolea
 type ResultRowActions = Readonly<{
     selectIndex: (index: number) => void;
     hoverItem: (item: SelectableMenuItem, anchorRef: React.RefObject<unknown>) => void;
-    pressItem: (item: SelectableMenuItem) => void;
+    /** Ctrl/Cmd-click reports the primary modifier, so it needs the press event. */
+    pressItem: (item: SelectableMenuItem, event?: unknown) => void;
+    /** Ctrl/Cmd mouse-down leaves the activation to the press. */
+    clearMouseDownPress: () => void;
     mouseDownPressItem: (item: SelectableMenuItem) => void;
     openSubmenu: (item: SelectableMenuItem, anchorRef: React.RefObject<unknown>) => boolean;
 }>;
@@ -240,16 +244,20 @@ const SelectableMenuResultRow = React.memo(function SelectableMenuResultRow(prop
                 if (item.disabled) return;
                 if (!isPrimaryWebActivationEvent(activationEvent)) return;
                 if (startsFromInteractiveDescendant(activationEvent)) return;
+                if (!item.hasSubmenu && isPrimaryModifierWebMouseEvent(event, 'mousedown')) {
+                    actions.clearMouseDownPress();
+                    return;
+                }
                 activationEvent.preventDefault?.();
                 activationEvent.stopPropagation?.();
                 if (actions.openSubmenu(item, anchorRef)) return;
                 actions.mouseDownPressItem(item);
             })
             : undefined;
-    const handlePress = () => {
+    const handlePress = (event?: unknown) => {
         if (item.disabled) return;
         if (actions.openSubmenu(item, anchorRef)) return;
-        actions.pressItem(item);
+        actions.pressItem(item, event);
     };
     const itemNode = props.rowKind === 'item' ? (
         <Item
@@ -313,7 +321,7 @@ export function SelectableMenuResults(props: {
     categories: ReadonlyArray<SelectableMenuCategory>;
     selectedIndex: number;
     onSelectionChange: (index: number) => void;
-    onPressItem: (item: SelectableMenuItem) => void;
+    onPressItem: (item: SelectableMenuItem, primaryModifier?: boolean) => void;
     onOpenSubmenu?: (itemId: string, anchorRef: React.RefObject<unknown>) => void;
     /** The pointer rests on a row (mouse/pen); the menu decides whether its submenu opens or closes. */
     onHoverItem?: (item: SelectableMenuItem, anchorRef: React.RefObject<unknown>) => void;
@@ -372,13 +380,17 @@ export function SelectableMenuResults(props: {
                 }
                 openSubmenu(item, anchorRef);
             },
-            pressItem: (item) => {
+            pressItem: (item, event) => {
                 const itemId = String(item.id);
                 if (Platform.OS === 'web' && mouseDownActivatedItemIdRef.current === itemId) {
                     mouseDownActivatedItemIdRef.current = null;
                     return;
                 }
-                latestPropsRef.current.onPressItem(item);
+                if (isPrimaryModifierWebMouseEvent(event)) latestPropsRef.current.onPressItem(item, true);
+                else latestPropsRef.current.onPressItem(item);
+            },
+            clearMouseDownPress: () => {
+                mouseDownActivatedItemIdRef.current = null;
             },
             mouseDownPressItem: (item) => {
                 mouseDownActivatedItemIdRef.current = String(item.id);
@@ -434,6 +446,10 @@ export function SelectableMenuResults(props: {
                                     if (item.disabled) return;
                                     if (!isPrimaryWebActivationEvent(activationEvent)) return;
                                     if (startsFromInteractiveDescendant(activationEvent)) return;
+                                    if (!item.hasSubmenu && isPrimaryModifierWebMouseEvent(event, 'mousedown')) {
+                                        rowActions.clearMouseDownPress();
+                                        return;
+                                    }
                                     activationEvent.preventDefault?.();
                                     activationEvent.stopPropagation?.();
                                     if (rowActions.openSubmenu(item, anchorRef)) return;
@@ -457,9 +473,9 @@ export function SelectableMenuResults(props: {
                                         accessibilityHint={item.subtitle}
                                         accessibilityState={{ checked: item.swatch.checked === true, disabled: item.disabled === true }}
                                         disabled={item.disabled}
-                                        onPress={() => {
+                                        onPress={(event) => {
                                             if (item.disabled) return;
-                                            rowActions.pressItem(item);
+                                            rowActions.pressItem(item, event);
                                         }}
                                         onHoverIn={() => {
                                             if (item.disabled) return;

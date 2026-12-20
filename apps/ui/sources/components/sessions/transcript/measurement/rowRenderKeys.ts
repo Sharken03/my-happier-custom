@@ -17,14 +17,14 @@ export function resolveInitialTranscriptRowWidthBucket(): string {
     return resolveTranscriptRowWidthBucket(Dimensions.get('window')?.width);
 }
 
-export function resolveFontScaleKey(): string {
+export function resolveFontScaleKey(uiFontScale: number): string {
     const fontScale = typeof PixelRatio.getFontScale === 'function'
         ? PixelRatio.getFontScale()
         : Dimensions.get('window')?.fontScale;
     const normalized = typeof fontScale === 'number' && Number.isFinite(fontScale)
         ? Math.max(0.5, fontScale)
         : 1;
-    return `font:${Math.round(normalized * 100)}`;
+    return `font:${Math.round(normalized * 100)}:ui:${uiFontScale}`;
 }
 
 /**
@@ -55,7 +55,7 @@ export function resolveTranscriptRowPresentationKey(params: Readonly<{
         ? params.uiFontScale
         : 1;
     const codeWrap = params.wrapCodeBlocks === true ? 'wrap' : 'scroll';
-    return `${resolveFontScaleKey()}|ui-font:${Math.round(uiFontScale * 100)}|chat-font:${chatFont}`
+    return `${resolveFontScaleKey(uiFontScale)}|chat-font:${chatFont}`
         + `|thinking:${thinkingDisplayMode}:${thinkingInlineChrome}|code:${codeWrap}`
         + (params.markdownRemoteImageHosts && params.markdownRemoteImageHosts.length > 0
             ? `|md-images:${params.markdownRemoteImageHosts.join(',')}`

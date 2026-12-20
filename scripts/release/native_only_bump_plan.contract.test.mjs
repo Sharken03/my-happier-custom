@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
-import { evaluate } from './releaseConditionsTestkit.mjs';
+import { planGraph } from '../pipeline/release/release-graph.mjs';
 
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 function plan(extra) {
@@ -31,21 +31,14 @@ test('explicit web exclusion is respected for all UI modes', () => {
   assert.equal(plan(['--publish-ui-web', 'false', '--ui-expo-action', 'full']).publish_ui_web, false);
 });
 
-test('native-only planning output suppresses web publication and deployment; resume consumes admitted web', () => {
-  const workflow = parse(readFileSync(new URL('../../.github/workflows/release-channel.yml', import.meta.url), 'utf8'));
-  const inputs = { deploy_targets: 'ui', ui_expo_action: 'native_submit', desktop_mode: 'none', publish_ui_web: true, environment: 'production' };
-  const needs = { plan: { outputs: {} }, resolve_resume: { outputs: {} } };
-  const steps = { bump_plan: { outputs: { publish_ui_web: String(plan(['--ui-expo-action', 'native_submit']).publish_ui_web) } } };
-  const expression = workflow.jobs.plan.outputs.publish_ui_web_needed.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
-  const selected = Function('needs', 'steps', `return (${expression})`)(needs, steps);
-  assert.equal(selected, false);
-  needs.plan.outputs.publish_ui_web_needed = String(selected);
-  const deployed = evaluate(workflow.jobs.deploy_plan.outputs.deploy_ui_web, inputs, needs);
-  assert.ok(deployed === false || deployed === 'false' || deployed === undefined);
-  needs.resolve_resume.outputs = { deploy_ui_complete: 'true', deploy_ui_intent_recorded: 'true', deploy_ui_web_requested: 'false', deploy_ui_expo_action: 'native_submit', deploy_ui_desktop_mode: 'none' };
-  assert.equal(evaluate(workflow.jobs.deploy_plan.outputs.deploy_ui_resume_complete, inputs, needs), true, 'completed native-only deployment resumes without requiring web');
-  needs.resolve_resume.outputs = { ui_web_requested: 'true', deploy_ui_web_requested: 'true' };
-  assert.equal(Function('needs', 'steps', `return (${expression})`)(needs, steps), true);
-  const resumed = evaluate(workflow.jobs.deploy_plan.outputs.deploy_ui_web, inputs, needs);
-  assert.ok(resumed === true || resumed === 'true');
+test('native-only planning excludes web and resume can reuse an admitted web candidate', () => {
+  const request = { environment: 'production', deployTargets: ['ui'], uiExpoAction: 'native_submit',
+    bumpPlan: { publish_ui_web_needed: plan(['--ui-expo-action', 'native_submit']).publish_ui_web } };
+  const ids = (input) => planGraph(input).map(({ id }) => id);
+  assert.ok(ids(request).includes('mobile:submit-android'));
+  assert.ok(!ids(request).includes('deploy:ui'));
+  const resumed = ids({ ...request, resumeVersions: { 'ui-web': '1.2.3' } });
+  assert.ok(resumed.includes('ui-web:verify'));
+  assert.ok(resumed.includes('deploy:ui'));
+  assert.ok(!resumed.includes('ui-web:build'));
 });
