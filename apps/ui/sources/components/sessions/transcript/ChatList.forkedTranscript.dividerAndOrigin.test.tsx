@@ -414,6 +414,8 @@ describe('ChatList (forked transcript)', () => {
 
     it('renders ancestor-origin top-level tool groups as read-only through the current session', async () => {
         settingValues.transcriptGroupToolCalls = true;
+        // The default of 0 hides a collapsed group's tool rows; this test reads their props.
+        settingValues.transcriptToolCallsCollapsedPreviewCount = 1;
         settingValues.toolViewTimelineChromeMode = 'activity_feed';
         forkSnapshot.combinedMessagesById.p1 = {
             kind: 'tool-call',
