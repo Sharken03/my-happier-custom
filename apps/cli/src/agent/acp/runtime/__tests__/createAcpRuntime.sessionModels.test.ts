@@ -719,7 +719,7 @@ describe('createAcpRuntime (session models)', () => {
     expect(notices).toEqual([
       expect.objectContaining({ type: 'message', message: expect.stringContaining('retired-model') }),
     ]);
-    await expect(createRuntime().startOrLoad()).rejects.toThrow('model retired');
+    await expect(createRuntime().startOrLoad({})).rejects.toThrow('model retired');
   });
 
   it('rejects setSessionModel before the ACP runtime has started', async () => {

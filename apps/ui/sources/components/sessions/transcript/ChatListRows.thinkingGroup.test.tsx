@@ -123,6 +123,7 @@ const messageDisplayCommon = {
     transcriptStreamingSmoothingEnabled: true,
     transcriptHideSuggestedRepliesAfterReply: true,
     transcriptMessageSelectionEnabled: true,
+    transcriptMessageActionsCopyOnly: false,
     transcriptMessageSendToSessionEnabled: false,
     debugInformationEnabled: false,
     workspacePath: null,

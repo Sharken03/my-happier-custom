@@ -124,7 +124,7 @@ const PdfAttachmentChip = React.memo(function PdfAttachmentChip(props: Readonly<
                 <Icon name="file-text" size={14} color={theme.colors.text.secondary} />
             )}
             <Text numberOfLines={1} style={props.textStyle}>{props.attachment.name}</Text>
-            <Text style={props.metaStyle}>{formatBytes(props.attachment.sizeBytes)}</Text>
+            {props.attachment.sizeBytes === undefined ? null : <Text style={props.metaStyle}>{formatBytes(props.attachment.sizeBytes)}</Text>}
         </Pressable>
     );
 });

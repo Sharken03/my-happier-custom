@@ -18,6 +18,7 @@ describe('persisted height key of a message row', () => {
         item: { kind: 'message', id: `msg:${localId}`, messageId: localId, createdAt: 1, seq: 1 } as TranscriptRowShellItem,
         latestCommittedActivityKey: null,
         resolveActionDraftFieldOptions: () => [],
+        resolveSuggestedRepliesAnswered: () => false,
         resolveThinkingExpanded: () => false,
         sessionActive: false,
         widthBucket: 'w:400',
