@@ -179,6 +179,10 @@ const sanitizeId = (id: unknown, options: ImportOptions): string => {
     return createThemeProfileId();
 };
 
+// Token ids are ASCII, so plain string order is enough. `localeCompare` calls ICU for each pair: on a
+// phone that was ~80 ms per read of a theme library, and an app start reads it about ten times.
+const compareTokenIds = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
+
 const sanitizeOverrides = (
     sourceOverrides: unknown,
     mode: ThemeProfileMode,
@@ -198,7 +202,7 @@ const sanitizeOverrides = (
     const nextOverrides: Record<string, string> = Object.create(null);
     let invalid = false;
 
-    for (const [sourceTokenId, value] of Object.entries(sourceOverrides).sort(([left], [right]) => left.localeCompare(right))) {
+    for (const [sourceTokenId, value] of Object.entries(sourceOverrides).sort(([left], [right]) => compareTokenIds(left, right))) {
         const tokenId = migrateThemeProfileOverrideTokenId(sourceTokenId) ?? sourceTokenId;
         if (tokenId !== sourceTokenId && Object.prototype.hasOwnProperty.call(sourceOverrides, tokenId)) {
             warnings.push({ code: 'migratedToken', tokenId: sourceTokenId, migratedTokenId: tokenId, mode });
