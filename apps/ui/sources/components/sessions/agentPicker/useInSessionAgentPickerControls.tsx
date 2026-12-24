@@ -6,6 +6,7 @@ import {
     buildBackendTargetKey,
     parseBackendTargetKey,
     type AccountProfile,
+    type ConnectedServiceBindingsV1,
     type FeatureDecision,
     type SessionAgentTransitionSelectionV1,
 } from '@happier-dev/protocol';
@@ -20,6 +21,11 @@ import {
     type AppliedRuntimeStatus,
 } from '@/components/sessions/agentInput/appliedRuntimeMarker';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
+import {
+    buildFavoriteModelBackendIdentityForEntry,
+    toggleFavoriteModelSelection,
+    type FavoriteModelSelectionV1,
+} from '@/sync/domains/models/favoriteModelSelections';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { Icon } from '@/components/ui/icons/Icon';
 import { randomUUID } from '@/platform/randomUUID';
@@ -138,6 +144,14 @@ type UseInSessionAgentPickerControlsParams = Readonly<{
     entries: readonly ResolvedBackendCatalogEntry[];
     favoriteBackendTargetKeys?: ReadonlyArray<string>;
     /**
+     * The Account-level model favorites, shared with New Session's Favorites view.
+     * Each Agent's own model list reads them, and a star tapped here is read by
+     * every other surface of the same Account.
+     */
+    favoriteModelSelections?: readonly FavoriteModelSelectionV1[];
+    /** Writes the shared Account-level favorite model list. */
+    setFavoriteModelSelections?: (favorites: FavoriteModelSelectionV1[]) => void;
+    /**
      * The `sessions.agentSwitching` decision for this Session's server, resolved
      * by the canonical feature-decision runtime, which reads the server bit as
      * `readServerEnabledBit(...) === true` and applies the catalog's dependency
@@ -191,6 +205,8 @@ const CURRENT_AGENT_ACCESSIBILITY_LABEL_KEY = {
     lastReported: 'session.agentContinuation.currentAgentLastReportedAccessibilityLabel',
 } as const satisfies Record<AppliedRuntimeStatus, string>;
 
+const EMPTY_FAVORITE_MODEL_SELECTIONS: readonly FavoriteModelSelectionV1[] = Object.freeze([]);
+
 /** A target Agent starts at its own defaults, exactly as New Session starts it. */
 const DEFAULT_TARGET_SELECTION: SessionAgentPickerSelection = {
     modelId: 'default',
@@ -213,9 +229,23 @@ function buildTargetSelection(
         agentId: entry.providerAgentId,
         ...(entry.target.kind === 'configuredAcpBackend' ? { backendTarget: entry.target } : {}),
         ...(selection.modelId !== 'default' ? { modelId: selection.modelId } : {}),
-        ...(selection.sessionModeId !== null ? { acpSessionModeId: selection.sessionModeId } : {}),
+        ...(selection.sessionModeId ? { acpSessionModeId: selection.sessionModeId } : {}),
         ...(overrides ? { sessionConfigOptionOverrides: overrides } : {}),
+        ...(selection.connectedServices ? { connectedServices: selection.connectedServices } : {}),
     };
+}
+
+/**
+ * The selection a machine inspection is asked about. Eligibility depends on the target, not on
+ * which of the owner's accounts it will continue under; keeping the account out of this request
+ * means choosing one neither re-asks the machine nor un-arms the switch while it answers.
+ */
+function buildInspectionSelection(
+    entry: ResolvedBackendCatalogEntry,
+    selection: SessionAgentPickerSelection,
+): SessionAgentTransitionSelectionV1 {
+    const { connectedServices: _connectedServices, ...rest } = selection;
+    return buildTargetSelection(entry, rest);
 }
 
 function projectPersistedArmSelection(arm: ArmedAgentContinuation): SessionAgentPickerSelection {
@@ -224,6 +254,7 @@ function projectPersistedArmSelection(arm: ArmedAgentContinuation): SessionAgent
         modelId: selection.modelId ?? 'default',
         modelLabel: arm.modelLabel ?? null,
         sessionModeId: selection.acpSessionModeId ?? null,
+        ...(selection.connectedServices ? { connectedServices: selection.connectedServices } : {}),
         configOverrides: Object.fromEntries(
             Object.entries(selection.sessionConfigOptionOverrides?.overrides ?? {})
                 .flatMap(([configId, override]) => (
@@ -301,8 +332,16 @@ export type InSessionAgentPickerControls = Readonly<{
      */
     armedContinuationSubmissionIntent: ArmedAgentContinuation['intent'] | null;
     clearArmedContinuation: () => void;
+    /**
+     * Records which connected account the armed Agent continues under. Does nothing while no
+     * Agent is armed; the account is carried by the armed intent, so it lives and dies with it.
+     */
+    setArmedContinuationConnectedServices: (connectedServices: ConnectedServiceBindingsV1) => void;
     /** Spends the matching live and persisted submission once canonical custody consumes it. */
-    clearArmedContinuationSubmissionIfCurrent: (submission: SessionArmedAgentContinuationSubmission) => boolean;
+    clearArmedContinuationSubmissionIfCurrent: (
+        submission: SessionArmedAgentContinuationSubmission,
+        armDisposition?: 'clear' | 'keep',
+    ) => void;
     /** Captures the exact canonical user-message request before transition dispatch. */
     recordArmedContinuationSubmission: (submission: SessionArmedAgentContinuationSubmission) => boolean;
     /**
@@ -450,7 +489,7 @@ export function useInSessionAgentPickerControls(
     const targetSelectionByTargetKey = React.useMemo(() => new Map(
         targetEntries.map((entry) => [
             entry.targetKey,
-            buildTargetSelection(entry, readTargetSelection(entry.targetKey)),
+            buildInspectionSelection(entry, readTargetSelection(entry.targetKey)),
         ] as const),
     ), [readTargetSelection, targetEntries]);
 
@@ -484,7 +523,7 @@ export function useInSessionAgentPickerControls(
             eligibility: resolveSessionAgentContinuationEligibility({
                 entry,
                 source,
-                inspection: readInspection(buildTargetSelection(entry, readTargetSelection(entry.targetKey))),
+                inspection: readInspection(buildInspectionSelection(entry, readTargetSelection(entry.targetKey))),
             }),
         }))
     ), [readInspection, readTargetSelection, source, targetEntries]);
@@ -598,24 +637,28 @@ export function useInSessionAgentPickerControls(
         persistArmedContinuation(null);
     }, [persistArmedContinuation]);
 
-    // Custody spends both projections of the same submission, even before the
-    // target metadata arrives. Ordinary disarming retains submitted custody;
-    // this compare-clear is its sole spending owner and preserves a newer arm.
+    // Settle both projections of the issued submission. A definitive refusal
+    // releases its input snapshot while keeping the choice available to edit.
     const clearArmedContinuationSubmissionIfCurrent = React.useCallback((
         expected: SessionArmedAgentContinuationSubmission,
-    ): boolean => {
+        armDisposition: 'clear' | 'keep' = 'clear',
+    ): void => {
         const persisted = draftSessionId === null
             ? undefined
             : readPersistedArmedContinuation(accountScope, draftSessionId);
         const persistedMatches = persisted?.submission?.localId === expected.localId;
-        const liveMatches = armed?.submission?.localId === expected.localId;
-        if (!persistedMatches && !liveMatches) return false;
+        const settle = (current: ArmedAgentContinuation): ArmedAgentContinuation | null => {
+            if (armDisposition === 'clear') return null;
+            const { submission: _submission, ...choice } = current;
+            return choice;
+        };
         if (persistedMatches && draftSessionId !== null) {
-            clearPersistedArmedContinuation(accountScope, draftSessionId);
+            const next = settle(persisted);
+            if (next) writePersistedArmedContinuation(accountScope, draftSessionId, next);
+            else clearPersistedArmedContinuation(accountScope, draftSessionId);
         }
-        setArmed((current) => current?.submission?.localId === expected.localId ? null : current);
-        return true;
-    }, [accountScope, armed?.submission?.localId, draftSessionId]);
+        setArmed((current) => current?.submission?.localId === expected.localId ? settle(current) : current);
+    }, [accountScope, draftSessionId]);
 
     // The submission identity for the armed choice, derived from the choice
     // itself rather than minted at whichever affordance established it.
@@ -649,6 +692,37 @@ export function useInSessionAgentPickerControls(
         persistArmedContinuation({ ...armed, submission });
         return true;
     }, [armed, featureEnabled, persistArmedContinuation]);
+
+    // Every favorites read or write in this picker resolves an Agent's identity the
+    // same way, so a model starred here is the same favorite New Session reads back.
+    const favoriteModelSelections = params.favoriteModelSelections ?? EMPTY_FAVORITE_MODEL_SELECTIONS;
+    const setFavoriteModelSelections = params.setFavoriteModelSelections;
+    const resolveConnectedServicesForEntry = React.useCallback((entry: ResolvedBackendCatalogEntry) => (
+        resolveNewSessionConnectedServicesBindingsForAgent({
+            agentId: entry.providerAgentId,
+            agentCore: getAgentCore(entry.providerAgentId),
+            agentOptionState: null,
+            accountProfileConnectedServicesV2: params.detail.accountProfileConnectedServicesV2 ?? [],
+            settings: params.detail.settings,
+            connectedServicesFeatureEnabled: params.detail.connectedServicesFeatureEnabled === true,
+            accountGroupsFeatureEnabled: params.detail.accountGroupsFeatureEnabled === true,
+        }).connectedServicesBindingsPayload
+    ), [params.detail]);
+
+    const handleToggleFavoriteModel = React.useCallback((
+        entry: ResolvedBackendCatalogEntry,
+        model: Readonly<{ modelId: string; modelLabel: string }>,
+    ) => {
+        if (!setFavoriteModelSelections) return;
+        setFavoriteModelSelections(toggleFavoriteModelSelection({
+            favorites: favoriteModelSelections,
+            backend: buildFavoriteModelBackendIdentityForEntry(entry),
+            modelId: model.modelId,
+            modelLabel: model.modelLabel,
+            backendLabel: entry.title,
+            addedAtMs: Date.now(),
+        }));
+    }, [favoriteModelSelections, setFavoriteModelSelections]);
 
     // Restoring an arm is not rehydrating it. An armed choice is only meaningful
     // in the context it was made in, and persistence must not defeat the scope
@@ -700,9 +774,16 @@ export function useInSessionAgentPickerControls(
         const persistedTargetSelection = projectPersistedArmSelection(persisted);
         const inspectedSelection = targetSelectionByTargetKey.get(persisted.backendTargetKey);
         const entryForPersistedArm = targetEntries.find((entry) => entry.targetKey === persisted.backendTargetKey);
+        // The account is not part of what was inspected, so a restored arm that carries one must
+        // still be projected into the picker selection or the next model change would drop it.
+        const restoredAccountDiffers = JSON.stringify(readTargetSelection(persisted.backendTargetKey).connectedServices ?? null)
+            !== JSON.stringify(persistedTargetSelection.connectedServices ?? null);
         if (
             entryForPersistedArm !== undefined
-            && JSON.stringify(inspectedSelection) !== JSON.stringify(buildTargetSelection(entryForPersistedArm, persistedTargetSelection))
+            && (
+                restoredAccountDiffers
+                || JSON.stringify(inspectedSelection) !== JSON.stringify(buildInspectionSelection(entryForPersistedArm, persistedTargetSelection))
+            )
         ) {
             setSelectionByTargetKey((current) => {
                 const next = new Map(current);
@@ -748,6 +829,7 @@ export function useInSessionAgentPickerControls(
         featureDefinitelyDisabled,
         persistedArmedContinuation,
         railDecisionSettled,
+        readTargetSelection,
         targetEntries,
         targetRows,
         targetSelectionByTargetKey,
@@ -774,7 +856,7 @@ export function useInSessionAgentPickerControls(
         const eligibility = resolveSessionAgentContinuationEligibility({
             entry,
             source,
-            inspection: readInspection(buildTargetSelection(entry, selection)),
+            inspection: readInspection(buildInspectionSelection(entry, selection)),
         });
         if (eligibility.status === 'eligible') {
             pendingArmRef.current = null;
@@ -789,6 +871,31 @@ export function useInSessionAgentPickerControls(
             ? { targetKey: entry.targetKey, sourceAgentId, sourceBackendTargetKey: source.currentBackendTargetKey, selection }
             : null;
     }, [persistArmedContinuation, readInspection, source]);
+
+    // The owner's pre-Continue choice of which connected account the armed Agent continues under.
+    // It rides the same armed intent (and so the same draft) as the model. The account is not part
+    // of the machine inspection, so the existing arm stays valid for the same target: it is updated
+    // in place rather than re-evaluated, which means this never re-asks the machine and never
+    // un-arms the switch, even while a re-inspection of that same target is still in flight (an
+    // unarmed window would send the next message to the source Agent). Whether an armed target is
+    // later refused is decided exactly as it is for a model change; this does not alter that.
+    const setArmedContinuationConnectedServices = React.useCallback((connectedServices: ConnectedServiceBindingsV1) => {
+        if (armed === null) return;
+        // The account is part of the arm's identity. Once a submission is issued, re-arming would
+        // mint a new localId and drop the issued input, so custody could no longer spend or retry
+        // the transition it issued. The choice is final until that submission is resolved.
+        if (armed.submission !== undefined) return;
+        const entry = targetEntries.find((candidate) => candidate.targetKey === armed.backendTargetKey);
+        if (!entry) return;
+        const next: SessionAgentPickerSelection = { ...projectPersistedArmSelection(armed), connectedServices };
+        setSelectionByTargetKey((current) => {
+            const nextMap = new Map(current);
+            nextMap.set(entry.targetKey, next);
+            return nextMap;
+        });
+        pendingArmRef.current = null;
+        persistArmedContinuation(buildArmedContinuation(entry, armed.intent.sourceAgentId, next, source.currentBackendTargetKey));
+    }, [armed, persistArmedContinuation, source.currentBackendTargetKey, targetEntries]);
 
     React.useEffect(() => {
         const pending = pendingArmRef.current;
@@ -805,7 +912,7 @@ export function useInSessionAgentPickerControls(
         const eligibility = resolveSessionAgentContinuationEligibility({
             entry,
             source,
-            inspection: readInspection(buildTargetSelection(entry, pending.selection)),
+            inspection: readInspection(buildInspectionSelection(entry, pending.selection)),
         });
         if (eligibility.status === 'checking') return;
         pendingArmRef.current = null;
@@ -884,16 +991,14 @@ export function useInSessionAgentPickerControls(
                         capabilityServerId: params.detail.capabilityServerId,
                         cwd: params.detail.cwd,
                         profileId: params.detail.profileId ?? null,
-                        connectedServices: resolveNewSessionConnectedServicesBindingsForAgent({
-                            agentId: entry.providerAgentId,
-                            agentCore: getAgentCore(entry.providerAgentId),
-                            agentOptionState: null,
-                            accountProfileConnectedServicesV2: params.detail.accountProfileConnectedServicesV2 ?? [],
-                            settings: params.detail.settings,
-                            connectedServicesFeatureEnabled: params.detail.connectedServicesFeatureEnabled === true,
-                            accountGroupsFeatureEnabled: params.detail.accountGroupsFeatureEnabled === true,
-                        }).connectedServicesBindingsPayload,
+                        connectedServices: resolveConnectedServicesForEntry(entry),
                         settings: params.detail.settings,
+                        // The same favorites the Favorites view and New Session star,
+                        // so this Agent's own model list marks them too.
+                        favoriteModelSelections,
+                        onToggleFavoriteModel: setFavoriteModelSelections
+                            ? (model) => handleToggleFavoriteModel(entry, model)
+                            : undefined,
                         // The same disclosure, told truthfully for this Session:
                         // an empty transcript has no conversation to carry, so the
                         // line keeps only the half that still holds.
@@ -934,13 +1039,17 @@ export function useInSessionAgentPickerControls(
     }, [
         armedTargetKey,
         currentAgentId,
+        favoriteModelSelections,
         featureEnabled,
+        handleToggleFavoriteModel,
         params.detail,
         params.favoriteBackendTargetKeys,
         armExactSelection,
         railOffersRows,
         readTargetSelection,
+        resolveConnectedServicesForEntry,
         retainedSubmissionArm,
+        setFavoriteModelSelections,
         targetEntries,
         targetRows,
     ]);
@@ -1009,6 +1118,7 @@ export function useInSessionAgentPickerControls(
         armedContinuationSubmissionIntent: submissionArm?.intent ?? null,
         clearArmedContinuationSubmissionIfCurrent,
         clearArmedContinuation,
+        setArmedContinuationConnectedServices,
         recordArmedContinuationSubmission,
         onAgentPickerIntent: signalAgentPickerIntent,
         onAgentPickerVisibilityChange,

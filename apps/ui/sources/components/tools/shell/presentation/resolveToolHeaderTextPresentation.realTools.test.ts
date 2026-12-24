@@ -81,6 +81,12 @@ describe('resolveToolHeaderTextPresentation (real known tools)', () => {
         expect(model.subtitle).toBe('Summarize third run');
     });
 
+    it('labels a pi-subagents call from its agent name', () => {
+        const tool = makeToolCall({ name: 'SubAgent', input: { agent: 'scout', task: 'Map the parser' } });
+        const model = resolveToolHeaderTextPresentation({ tool, metadata: null });
+        expect(model.title).toBe('Scout Agent');
+    });
+
     it('keeps the generic Subagent fallback when no model, agent, or subagent type is known', () => {
         const tool = makeToolCall({ name: 'Task', input: { description: 'Summarize third run' } });
         const model = resolveToolHeaderTextPresentation({ tool, metadata: null });
@@ -227,8 +233,26 @@ describe('resolveToolHeaderTextPresentation (real known tools)', () => {
         expect(model.subtitle).toBe('task_1');
     });
 
-    it('capitalizes simple lowercase tool names (skill)', () => {
-        const tool = makeToolCall({ name: 'skill', input: {} });
+    it('renders an agy command call like a pi Bash call', () => {
+        const tool = makeToolCall({ name: 'command', input: { command: 'ls -la' } });
+        const model = resolveToolHeaderTextPresentation({ tool, metadata: null });
+        expect(model.normalizedToolName).toBe('Bash');
+        expect(model.title).toBe('Terminal(cmd: ls)');
+        expect(model.subtitle).toBe('ls -la');
+    });
+
+    it('shows the invoked Claude skill in the title before a result arrives', () => {
+        const tool = makeToolCall({
+            name: 'Skill',
+            state: 'running',
+            input: { skill: ' claude-conversations ', args: 'search recent sessions' },
+        });
+        const model = resolveToolHeaderTextPresentation({ tool, metadata: null });
+        expect(model.title).toBe('Skill: claude-conversations');
+    });
+
+    it.each([{}, { skill: ' ' }, { skill: 42 }])('keeps the generic Skill title for unusable input %j', (input) => {
+        const tool = makeToolCall({ name: 'skill', input });
         const model = resolveToolHeaderTextPresentation({ tool, metadata: null });
         expect(model.title).toBe('Skill');
     });

@@ -41,6 +41,7 @@ export const UpdateBodySchema = lazySchema(() => z.discriminatedUnion('t', [
   z.object({
     t: z.literal('new-message'),
     sid: z.string(),
+    cloudCopyLeftAt: z.null().optional(),
     message: z
       .object({
         id: z.string(),
@@ -122,6 +123,7 @@ export const UpdateBodySchema = lazySchema(() => z.discriminatedUnion('t', [
     runtimeActivityRevision: z.number().int().nonnegative().safe().optional(),
     meaningfulActivityAt: TimestampMsSchema.optional(),
     archivedAt: TimestampMsSchema.nullable().optional(),
+    cloudCopyLeftAt: TimestampMsSchema.nullable().optional(),
   }).passthrough(),
   z.object({
     t: z.literal('pending-changed'),
@@ -391,6 +393,7 @@ export const DirectSessionTranscriptDeltaEphemeralSchema = lazySchema(() => z.ob
 }));
 
 export const EphemeralUpdateSchema = lazySchema(() => z.discriminatedUnion('type', [
+  z.object({ type: z.literal('provider-account-usage-refresh-requested') }).strict(),
   ActionOperationRevisionEphemeralV1Schema,
   // Hottest live event first: delta ticks stream at the live cadence (~25Hz per active segment).
   z.object({

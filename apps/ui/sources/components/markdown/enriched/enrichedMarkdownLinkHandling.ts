@@ -1,57 +1,12 @@
+import { isExternallyOpenableMarkdownLink, normalizeMarkdownLinkUrl, readInlineCodeExternalUrl } from '../markdownLinkPolicy';
+import { readMarkdownInlineCode } from '../markdownSyntax';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import {
     isStreamingIncompleteLinkHref,
     STREAMING_INCOMPLETE_LINK_HREF,
 } from '../streaming/streamingMarkdownRepairConfig';
 
-function stripTerminalLineAnchor(value: string): string {
-    return value.replace(/:\d+(?::\d+)?$/, '');
-}
-
-function isLocalPathLikeMarkdownTarget(value: string): boolean {
-    const pathCandidate = stripTerminalLineAnchor(value);
-    if (!pathCandidate) return false;
-
-    return (
-        pathCandidate.startsWith('/') ||
-        pathCandidate.startsWith('./') ||
-        pathCandidate.startsWith('../') ||
-        pathCandidate.startsWith('\\\\') ||
-        /^[A-Za-z]:[\\/]/.test(pathCandidate) ||
-        /[\\/]/.test(pathCandidate)
-    );
-}
-
-function isExternallyOpenableMarkdownLink(value: string): boolean {
-    const lower = value.toLowerCase();
-    return (
-        lower.startsWith('http://') ||
-        lower.startsWith('https://') ||
-        lower.startsWith('mailto:')
-    );
-}
-
-export function normalizeMarkdownLinkUrl(raw: string): string | null {
-    const trimmed = String(raw ?? '').trim();
-    if (!trimmed) return null;
-
-    const lowerTrimmed = trimmed.toLowerCase();
-    const candidate = lowerTrimmed.startsWith('www.') ? `https://${trimmed}` : trimmed;
-    const lower = candidate.toLowerCase();
-
-    if (lower.startsWith('javascript:') || lower.startsWith('data:')) return null;
-    if (/\s|[\u0000-\u001F\u007F]/.test(candidate)) return null;
-
-    if (isExternallyOpenableMarkdownLink(candidate) || lower.startsWith('file://')) {
-        return candidate;
-    }
-
-    if (isLocalPathLikeMarkdownTarget(candidate)) {
-        return candidate;
-    }
-
-    return null;
-}
+export { normalizeMarkdownLinkUrl } from '../markdownLinkPolicy';
 
 const autolinkTargetPattern = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|www\.)/;
 
@@ -134,37 +89,60 @@ function extractMarkdownLinkDestination(raw: string): Readonly<{
 }
 
 function normalizeExplicitMarkdownLinks(markdown: string): string {
-    let out = '';
-    const closingDelimiters = indexClosingMarkdownDelimiters(markdown);
+    const codes = readMarkdownInlineCode(markdown);
+    const hasExplicitLink = markdown.includes('](');
+    // Only an explicit link or inline code is rewritten. Without either, the delimiter index below
+    // would scan the whole text again on every stream delta.
+    if (!hasExplicitLink && codes.length === 0) return markdown;
 
-    for (let index = 0; index < markdown.length; index += 1) {
-        const char = markdown[index];
-        if (char !== '[' || markdown[index - 1] === '!') {
-            out += char;
+    const closingDelimiters = hasExplicitLink
+        ? indexClosingMarkdownDelimiters(markdown)
+        : new Map<number, number>();
+    const chunks: string[] = [];
+    let copiedUntil = 0;
+    let index = 0;
+    let codeIndex = 0;
+    let nextBracket = hasExplicitLink ? markdown.indexOf('[') : -1;
+
+    for (;;) {
+        if (nextBracket >= 0 && nextBracket < index) nextBracket = markdown.indexOf('[', index);
+        while (codeIndex < codes.length && codes[codeIndex]!.from < index) codeIndex += 1;
+
+        const code = codes[codeIndex];
+        if (code && (nextBracket < 0 || code.from < nextBracket)) {
+            const url = code.explicitLink ? null : readInlineCodeExternalUrl(code.text);
+            if (url) {
+                const rawCode = markdown.slice(code.from, code.to);
+                chunks.push(markdown.slice(copiedUntil, code.from), `[${rawCode}](<${url.replace(/&/g, '\\$&')}>)`);
+                copiedUntil = code.to;
+            }
+            index = code.to;
             continue;
         }
+        if (nextBracket < 0) break;
 
-        const labelEnd = closingDelimiters.get(index) ?? -1;
-        if (labelEnd < 0 || markdown[labelEnd + 1] !== '(') {
-            out += char;
-            continue;
-        }
+        const linkStart = nextBracket;
+        index = linkStart + 1;
+        if (markdown[linkStart - 1] === '!') continue;
+
+        const labelEnd = closingDelimiters.get(linkStart) ?? -1;
+        if (labelEnd < 0 || markdown[labelEnd + 1] !== '(') continue;
 
         const destinationStart = labelEnd + 1;
         const destinationEnd = closingDelimiters.get(destinationStart) ?? -1;
-        if (destinationEnd < 0) {
-            out += char;
-            continue;
-        }
+        if (destinationEnd < 0) continue;
 
-        const label = markdown.slice(index + 1, labelEnd);
+        const label = markdown.slice(linkStart + 1, labelEnd);
         const rawDestination = markdown.slice(destinationStart + 1, destinationEnd);
         const extracted = extractMarkdownLinkDestination(rawDestination);
         if (!extracted) {
-            out += markdown.slice(index, destinationEnd + 1);
-            index = destinationEnd;
+            index = destinationEnd + 1;
             continue;
         }
+
+        chunks.push(markdown.slice(copiedUntil, linkStart));
+        copiedUntil = destinationEnd + 1;
+        index = copiedUntil;
 
         // A link whose URL is still streaming carries the repair placeholder. It is not an
         // openable destination — `normalizeMarkdownLinkUrl` rejects it, and that rejection
@@ -174,13 +152,13 @@ function normalizeExplicitMarkdownLinks(markdown: string): string {
         const normalizedDestination = isStreamingIncompleteLinkHref(extracted.destination)
             ? STREAMING_INCOMPLETE_LINK_HREF
             : normalizeMarkdownLinkUrl(extracted.destination);
-        out += normalizedDestination
+        chunks.push(normalizedDestination
             ? `[${label}](${normalizedDestination}${extracted.suffix})`
-            : label;
-        index = destinationEnd;
+            : label);
     }
 
-    return out;
+    chunks.push(markdown.slice(copiedUntil));
+    return chunks.join('');
 }
 
 /**
@@ -190,6 +168,10 @@ function normalizeExplicitMarkdownLinks(markdown: string): string {
  * renderer. Keep the alt text so the content remains readable and accessible.
  */
 export function applyEnrichedMarkdownImagePolicy(markdown: string): string {
+    // Text without `![` holds no image. Return it before the full delimiter scan, which would
+    // otherwise run on every stream delta.
+    if (!markdown.includes('![')) return markdown;
+
     const closingDelimiters = indexClosingMarkdownDelimiters(markdown);
     const chunks: string[] = [];
     const frames: Array<{
@@ -207,11 +189,15 @@ export function applyEnrichedMarkdownImagePolicy(markdown: string): string {
             continue;
         }
 
-        const imageStart = frame.cursor;
-        if (markdown[imageStart] !== '!' || markdown[imageStart + 1] !== '[') {
-            chunks.push(markdown[imageStart]!);
-            frame.cursor += 1;
+        const imageStart = markdown.indexOf('![', frame.cursor);
+        if (imageStart < 0 || imageStart >= frame.end) {
+            chunks.push(markdown.slice(frame.cursor, frame.end));
+            frame.cursor = frame.end;
             continue;
+        }
+        if (imageStart > frame.cursor) {
+            chunks.push(markdown.slice(frame.cursor, imageStart));
+            frame.cursor = imageStart;
         }
 
         const labelStart = imageStart + 1;
@@ -270,9 +256,10 @@ export function sanitizeEnrichedMarkdownLinkTargets(markdown: string): string {
     return normalizeMarkdownAutolinks(normalizeExplicitMarkdownLinks(value));
 }
 
-export async function openMarkdownLinkUrl(raw: string): Promise<boolean> {
+export async function openMarkdownLinkUrl(raw: string, onLinkPress?: (url: string) => boolean | void): Promise<boolean> {
     const normalized = normalizeMarkdownLinkUrl(raw);
     if (!normalized) return false;
+    if (onLinkPress?.(normalized) === true) return true;
     if (!isExternallyOpenableMarkdownLink(normalized)) return false;
     return openExternalUrl(normalized);
 }

@@ -107,6 +107,7 @@ interface LoopOptions {
     accountSettings?: AccountSettings | null
     accountSettingsSecretsReadKeys?: readonly Uint8Array[]
     claudeArgs?: string[]
+    initialPrompt?: string
     messageQueue: MessageQueue2<EnhancedMode>
     onSessionReady?: (session: Session) => Promise<void> | void
     /** Path to temporary settings file with non-hook config (required for session tracking) */
@@ -171,6 +172,7 @@ export async function loop(opts: LoopOptions): Promise<number> {
         path: opts.path,
         sessionId: null,
         claudeArgs: opts.claudeArgs,
+        initialPrompt: opts.initialPrompt,
         logPath: logPath,
         messageQueue: opts.messageQueue,
         onModeChange: opts.onModeChange,
@@ -187,7 +189,13 @@ export async function loop(opts: LoopOptions): Promise<number> {
         runtimeActivityContributions,
     });
     session.claudeCodeExperimentalAgentTeamsEnabled = opts.claudeCodeExperimentalAgentTeamsEnabled === true;
-    session.claudeCodeIncludeInNativeHistory = opts.claudeCodeIncludeInNativeHistory === true;
+    session.claudeCodeIncludeInNativeHistory = opts.claudeCodeIncludeInNativeHistory;
+    try {
+        await session.prepareRecordedResumeTranscript();
+    } catch (error) {
+        session.cleanup();
+        throw error;
+    }
 
     // Seed permission mode without blocking on transcript fetches.
     // The session's metadata snapshot is already available locally, and for fresh sessions
@@ -250,6 +258,7 @@ export async function loop(opts: LoopOptions): Promise<number> {
                 logger.infoFile('[CLAUDE_STARTUP] stage=provider_launcher_entered', { runtime: 'local' });
                 const result = await claudeLocalLauncher(session, {
                     entry: localEntry,
+                    startupModelId: opts.model,
                     remoteSwitchingEnabled: true,
                     signal: opts.signal,
                 });

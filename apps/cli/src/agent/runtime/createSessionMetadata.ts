@@ -34,7 +34,9 @@ import { resolveRequestedSessionDirectory } from './resolveRequestedSessionDirec
 import { readSessionNativeEnvironment, type SessionNativeEnvironment } from './sessionNativeEnvironment';
 import {
     HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY,
+    HAPPIER_SESSION_CONNECTED_SERVICES_UPDATED_AT_ENV_KEY,
     parseSessionConnectedServicesBindingsJson,
+    parseSessionConnectedServicesUpdatedAt,
 } from './sessionConnectedServicesBindingsEnv';
 import {
     HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY,
@@ -82,15 +84,25 @@ export interface CreateSessionMetadataOptions {
     modelUpdatedAt?: number;
     /** Generic ACP transport marker for sessions that run through an ACP backend. */
     acpProviderId?: string;
+    /** Storage selected for a fresh session whose provider link is still pending. */
+    transcriptStorage?: 'direct' | 'persisted';
 }
 
+/**
+ * Per-session values the runner reads from its environment when it creates the session
+ * metadata, and then deletes. They are read at that time, not when modules load.
+ */
+export const CONSUMED_SESSION_ENV_KEYS = [
+    'HAPPIER_SESSION_CONFIG_OPTION_OVERRIDES_JSON',
+    'HAPPIER_SESSION_MCP_SELECTION_JSON',
+    HAPPIER_SESSION_CONNECTED_SERVICE_BROKER_SELECTION_IDENTITY_ENV_KEY,
+    HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY,
+    HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY,
+    HAPPIER_SESSION_CONNECTED_SERVICES_UPDATED_AT_ENV_KEY,
+] as const;
+
 function consumeSessionEnv(
-    name:
-        | 'HAPPIER_SESSION_CONFIG_OPTION_OVERRIDES_JSON'
-        | 'HAPPIER_SESSION_MCP_SELECTION_JSON'
-        | typeof HAPPIER_SESSION_CONNECTED_SERVICE_BROKER_SELECTION_IDENTITY_ENV_KEY
-        | typeof HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY
-        | typeof HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY,
+    name: (typeof CONSUMED_SESSION_ENV_KEYS)[number],
 ): string | null {
     const raw = process.env[name];
     delete process.env[name];
@@ -172,6 +184,9 @@ export function createSessionMetadata(opts: CreateSessionMetadataOptions): Sessi
     const connectedServices = parseSessionConnectedServicesBindingsJson(
         consumeSessionEnv(HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY),
     );
+    const connectedServicesUpdatedAt = parseSessionConnectedServicesUpdatedAt(
+        consumeSessionEnv(HAPPIER_SESSION_CONNECTED_SERVICES_UPDATED_AT_ENV_KEY),
+    );
     const connectedServiceMaterializationIdentityV1 = parseSessionConnectedServiceMaterializationIdentityJson(
         consumeSessionEnv(HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY),
     );
@@ -186,6 +201,7 @@ export function createSessionMetadata(opts: CreateSessionMetadataOptions): Sessi
     });
     const nativeAgentEnvironmentV1 = readSessionNativeEnvironment(opts.nativeAgentEnvironment);
     const metadataBase: Metadata = {
+        ...(opts.transcriptStorage === 'direct' ? { directTranscriptPendingV1: true } : {}),
         ...(nativeAgentEnvironmentV1 ? { nativeAgentEnvironmentV1 } : {}),
         path: sessionPath,
         host: os.hostname(),
@@ -239,6 +255,7 @@ export function createSessionMetadata(opts: CreateSessionMetadataOptions): Sessi
             : {}),
         ...(mcpSelection ? { mcpSelectionV1: mcpSelection } : {}),
         ...(connectedServices ? { connectedServices } : {}),
+        ...(connectedServices && connectedServicesUpdatedAt !== null ? { connectedServicesUpdatedAt } : {}),
         ...(connectedServiceMaterializationIdentityV1
             ? { connectedServiceMaterializationIdentityV1 }
             : {}),

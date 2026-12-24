@@ -111,6 +111,21 @@ describe('ApiClient connected services quotas v3', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it('reads validated pending usage requests in the authenticated account scope and rejects malformed responses', async () => {
+    const api = await ApiClient.create(createTestCredentials());
+    const recordId = createProviderAccountUsageSnapshot().recordId;
+    mockGet.mockResolvedValueOnce({ status: 200, data: { recordIds: [recordId] } });
+    await expect(api.listProviderAccountUsageRefreshRequests()).resolves.toEqual([recordId]);
+    expect(mockGet).toHaveBeenLastCalledWith(expect.stringContaining('/v2/connect/provider-account-usage/refresh-requests'),
+      expect.objectContaining({ headers: { Authorization: 'Bearer happy-token' } }));
+    mockGet.mockResolvedValueOnce({ status: 200, data: { recordIds: ['unvalidated-id'] } });
+    await expect(api.listProviderAccountUsageRefreshRequests()).rejects.toThrow();
+    mockGet.mockRejectedValueOnce(createAxiosResponseError({ status: 404 }));
+    await expect(api.listProviderAccountUsageRefreshRequests()).resolves.toBeNull();
+    mockGet.mockRejectedValueOnce(createAxiosResponseError({ status: 403 }));
+    await expect(api.listProviderAccountUsageRefreshRequests()).rejects.toThrow();
+  });
+
   it('gets the account encryption mode from /v1/account/encryption', async () => {
     mockGet.mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
 
@@ -454,7 +469,7 @@ describe('ApiClient connected services quotas v3', () => {
         success: true,
         source: {
           status: 'skipped',
-          reason: 'binding_unavailable',
+          reason: 'ownership_unproven',
         },
       },
     });
@@ -462,7 +477,7 @@ describe('ApiClient connected services quotas v3', () => {
 
     const api = await ApiClient.create(createTestCredentials());
 
-    await api.registerProviderAccountUsageSnapshotPlain({
+    const outcome = await api.registerProviderAccountUsageSnapshotPlain({
       recordId: snapshot.recordId,
       source: {
         serviceId: 'openai-codex',
@@ -474,7 +489,8 @@ describe('ApiClient connected services quotas v3', () => {
     });
 
     expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('Provider account usage source link skipped'));
-    expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('binding_unavailable'));
+    expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('ownership_unproven'));
+    expect(outcome).toEqual({ status: 'skipped', reason: 'ownership_unproven' });
   });
 
   it('gets plaintext provider account usage snapshots from the v3 canonical endpoint by record id', async () => {

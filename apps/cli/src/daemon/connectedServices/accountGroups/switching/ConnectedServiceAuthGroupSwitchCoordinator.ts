@@ -1,5 +1,6 @@
 import {
   selectConnectedServiceAuthGroupCandidate,
+  hasConnectedServiceAuthGroupIncludedQuotaSelection,
   resolveConnectedServiceAuthGroupQuotaResetCandidates,
   type ConnectedServiceAuthGroupCandidateDecisionTrace,
   type ConnectedServiceAuthGroupMember,
@@ -188,6 +189,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator {
       retryAtMs?: number | null;
       retryAfterMs?: number | null;
       resetsAtMs?: number | null;
+      replayedFailureObservedAtMs?: number;
       planType?: string | null;
     }>): Promise<void>;
     probeQuotaSnapshotsForGroup?(input: Readonly<{
@@ -621,6 +623,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator {
     retryAtMs?: number | null;
     retryAfterMs?: number | null;
     resetsAtMs?: number | null;
+    replayedFailureObservedAtMs?: number;
     planType?: string | null;
     lease: Extract<LeaseAcquireResult, { kind: 'owner' }>;
   }>): Promise<RecordObservedFailureStateOutcome> {
@@ -643,6 +646,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator {
           retryAtMs: input.retryAtMs,
           retryAfterMs: input.retryAfterMs,
           resetsAtMs: input.resetsAtMs,
+          replayedFailureObservedAtMs: input.replayedFailureObservedAtMs,
           planType: input.planType,
         });
         return {
@@ -951,7 +955,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator {
     groupId: string;
     observedProfileId: string | null;
     failure?: Pick<ConnectedServiceAuthGroupSwitchPipelineRequest,
-      'reason' | 'limitCategory' | 'quotaScope' | 'providerLimitId' | 'retryAfterMs' | 'resetsAtMs' | 'planType'>;
+      'reason' | 'limitCategory' | 'quotaScope' | 'providerLimitId' | 'retryAfterMs' | 'resetsAtMs' | 'planType' | 'replayedFailureObservedAtMs'>;
   }>): Promise<ConnectedServiceAuthGroupSwitchResult | null> {
     const startedAtMs = this.deps.nowMs();
     let initial = await this.deps.loadState(input);
@@ -972,6 +976,9 @@ export class ConnectedServiceAuthGroupSwitchCoordinator {
     if (input.failure && input.observedProfileId && this.deps.recordObservedFailureState) {
       await this.deps.recordObservedFailureState({ ...input, ...input.failure, loaded: initial });
       initial = await this.deps.loadState(input);
+    }
+    if (initial.activeProfileId && !initial.members.some(member => member.profileId === initial.activeProfileId)) {
+      return null;
     }
     const probe = await this.probeQuotaSnapshotsBeforeSelection({
       trigger: 'classified_failure', request: { ...input, reason: input.failure?.reason ?? 'usage_limit' },
@@ -1035,6 +1042,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator {
     retryAtMs?: number | null;
     retryAfterMs?: number | null;
     resetsAtMs?: number | null;
+    replayedFailureObservedAtMs?: number;
     limitCategory?: string | null;
     quotaScope?: string | null;
     providerLimitId?: string | null;
@@ -1226,6 +1234,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator {
           retryAtMs: input.retryAtMs,
           retryAfterMs: input.retryAfterMs,
           resetsAtMs: input.resetsAtMs,
+          replayedFailureObservedAtMs: input.replayedFailureObservedAtMs,
           planType: input.planType,
           lease,
         });
@@ -1493,7 +1502,8 @@ export class ConnectedServiceAuthGroupSwitchCoordinator {
           });
         }
       }
-      if (!selected.selected && loaded.policy.autoUseQuotaResetsWhenExhausted === true
+      // Banked free resets outrank paid credits, so a credits-only pick still tries them first.
+      if (!hasConnectedServiceAuthGroupIncludedQuotaSelection(selected) && loaded.policy.autoUseQuotaResetsWhenExhausted === true
         && (input.reason === 'usage_limit' || input.reason === 'same_provider_account_exhausted')
         && this.deps.consumeAvailableRecoveryCreditForProfile) {
         const unavailableProfileIds = new Set(selected.excluded.filter((entry) => entry.reason === 'credential_unavailable').map((entry) => entry.profileId));
@@ -1562,7 +1572,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator {
           }
           const beforeResetPolicyResult = await reconsider();
           if (beforeResetPolicyResult) return beforeResetPolicyResult;
-          if (selected.selected || loaded.policy.autoUseQuotaResetsWhenExhausted !== true) break;
+          if (hasConnectedServiceAuthGroupIncludedQuotaSelection(selected) || loaded.policy.autoUseQuotaResetsWhenExhausted !== true) break;
           const currentResetCandidate = resetCandidates().find((member) => member.profileId === candidate.profileId);
           if (!currentResetCandidate) break;
           const reset = await this.deps.consumeAvailableRecoveryCreditForProfile({
@@ -1581,7 +1591,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator {
           // receipts only permit normal selection after the quota owner publishes fresh evidence.
           const afterResetPolicyResult = await reconsider(reset.receipt);
           if (afterResetPolicyResult) return afterResetPolicyResult;
-          if (!selected.selected && ((!reset.ok && reset.errorCode === 'connected_service_quota_recovery_credit_not_available')
+          if (!hasConnectedServiceAuthGroupIncludedQuotaSelection(selected) && ((!reset.ok && reset.errorCode === 'connected_service_quota_recovery_credit_not_available')
             || reset.receipt?.status === 'not_available')) continue;
           break;
         }

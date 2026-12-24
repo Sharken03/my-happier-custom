@@ -5517,6 +5517,135 @@ describe('Legend transcript renderer adapter', () => {
         expect(capturedLegendListProps.maintainScrollAtEnd).toBe(false);
     });
 
+    it('re-latches native held end once a drag that never left the end goes quiet', async () => {
+        setPlatformOS('android');
+        let nowMs = 1_000;
+        vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            const { legendListRenderer } = await import('./legendListRenderer');
+            const Renderer = legendListRenderer.Component;
+            legendStateOverride = {
+                contentLength: 1_200,
+                end: 4,
+                isAtEnd: true,
+                isNearEnd: true,
+                isWithinMaintainScrollAtEndThreshold: true,
+                scroll: 600,
+                scrollLength: 600,
+                start: 1,
+            };
+            await renderScreen(
+                <Renderer
+                    webDomObservation={mountedWebDomObservation}
+                    data={Array.from({ length: 5 }, (_value, index) => ({ id: `row-${index}` }))}
+                    dataKey="native-overscroll-pull-at-end"
+                    keyExtractor={(item: { id: string }) => item.id}
+                    renderItem={({ item }: { item: { id: string } }) => React.createElement('Row', { id: item.id })}
+                    frame={resolveMainTranscriptListShellFrame({
+                        legendInitialScrollAtEnd: true,
+                        nativeID: 'legend-main-native-id',
+                        platformOS: 'android',
+                    })}
+                />,
+            );
+            capturedLegendListProps.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 600 } } });
+
+            // An overscroll pull at the bottom clamp: the drag begins and ends at the same
+            // offset, so no scroll event can carry a bottomward movement fact.
+            const atEndEvent = { nativeEvent: { contentOffset: { x: 0, y: 600 } } };
+            await act(async () => {
+                capturedLegendListProps.onScrollBeginDrag(atEndEvent);
+            });
+            expect(capturedLegendListProps.maintainScrollAtEnd).toBe(false);
+            nowMs = 1_100;
+            await act(async () => {
+                capturedLegendListProps.onScrollEndDrag(atEndEvent);
+            });
+            // A streaming chunk grows the tail inside the quiet window: the offset stays, but
+            // Legend no longer reports the viewport at its end.
+            legendStateOverride = {
+                ...legendStateOverride,
+                contentLength: 1_400,
+                isAtEnd: false,
+                isNearEnd: true,
+                isWithinMaintainScrollAtEndThreshold: true,
+            };
+
+            // The reader never moved, so once input goes quiet the growing reply must
+            // stay followed.
+            nowMs = 1_600;
+            await act(async () => {
+                vi.advanceTimersByTime(1_000);
+            });
+            expect(capturedLegendListProps.maintainScrollAtEnd).not.toBe(false);
+            expect(capturedLegendListProps.maintainScrollAtEnd.isMaintainingScrollAtEnd()).toBe(true);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('keeps a native drag that moved off the end detached after input goes quiet', async () => {
+        setPlatformOS('android');
+        let nowMs = 1_000;
+        vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            const { legendListRenderer } = await import('./legendListRenderer');
+            const Renderer = legendListRenderer.Component;
+            legendStateOverride = {
+                contentLength: 1_200,
+                end: 4,
+                isAtEnd: true,
+                isNearEnd: true,
+                isWithinMaintainScrollAtEndThreshold: true,
+                scroll: 600,
+                scrollLength: 600,
+                start: 1,
+            };
+            await renderScreen(
+                <Renderer
+                    webDomObservation={mountedWebDomObservation}
+                    data={Array.from({ length: 5 }, (_value, index) => ({ id: `row-${index}` }))}
+                    dataKey="native-drag-off-end"
+                    keyExtractor={(item: { id: string }) => item.id}
+                    renderItem={({ item }: { item: { id: string } }) => React.createElement('Row', { id: item.id })}
+                    frame={resolveMainTranscriptListShellFrame({
+                        legendInitialScrollAtEnd: true,
+                        nativeID: 'legend-main-native-id',
+                        platformOS: 'android',
+                    })}
+                />,
+            );
+            capturedLegendListProps.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 600 } } });
+            await act(async () => {
+                capturedLegendListProps.onScrollBeginDrag({ nativeEvent: { contentOffset: { x: 0, y: 600 } } });
+            });
+            legendStateOverride = {
+                ...legendStateOverride,
+                isAtEnd: false,
+                isNearEnd: true,
+                isWithinMaintainScrollAtEndThreshold: true,
+                scroll: 560,
+            };
+            nowMs = 1_050;
+            await act(async () => {
+                capturedLegendListProps.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 560 } } });
+            });
+            nowMs = 1_100;
+            await act(async () => {
+                capturedLegendListProps.onScrollEndDrag({ nativeEvent: { contentOffset: { x: 0, y: 560 } } });
+            });
+            nowMs = 1_600;
+            await act(async () => {
+                vi.advanceTimersByTime(1_000);
+            });
+            expect(capturedLegendListProps.maintainScrollAtEnd).toBe(false);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('does not let a bare native touch reuse recent drag evidence for a later layout detach', async () => {
         setPlatformOS('ios');
         let nowMs = 1_000;

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
 import {
+    isRecoveredHistoryTranscriptObservationProvenance,
     SessionRuntimeActivitySnapshotSchema,
     SessionTranscriptObservationProvenanceV1Schema,
 } from '@happier-dev/protocol';
@@ -150,6 +151,11 @@ export function resolveTranscriptMessageAppendMutationId(params: Readonly<{
     return `transcript:${sessionId}:${localId}`;
 }
 
+export function isRecoveredHistorySessionMutation(mutation: QueuedSessionMutation): boolean {
+    return mutation.kind === 'transcript_message_append'
+        && isRecoveredHistoryTranscriptObservationProvenance(mutation.payload.provenance);
+}
+
 export type QueuedSessionMutation =
     | Readonly<{
         kind: 'agent_state_request_settlement';
@@ -187,6 +193,24 @@ export type QueuedSessionMutation =
         attempts: number;
         nextAttemptAt: number;
     }>;
+
+export function createSessionTurnFailureIssue(params: Readonly<{
+    provider?: string;
+    providerTurnId?: string;
+    observedAt: number;
+}>): SessionRuntimeIssueV1 {
+    return {
+        v: 1,
+        scope: 'primary_session',
+        status: 'failed',
+        code: 'provider_turn_failed',
+        source: 'unknown',
+        occurredAt: params.observedAt,
+        ...(params.provider ? { provider: params.provider } : {}),
+        ...(params.providerTurnId ? { providerTurnId: params.providerTurnId } : {}),
+        sanitizedPreview: 'Provider reported turn failure',
+    };
+}
 
 export function createSessionTurnMutation(params: Readonly<{
     sessionId: string;

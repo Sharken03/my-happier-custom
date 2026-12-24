@@ -5,6 +5,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
 import { buildPiRpcArgs, buildPiToolsForPermissionMode, createPiBackend, resolveHappyBridgeExtensionArgs } from './backend';
+import { PI_BRIDGE_HOST_TOOLS_FD } from '@/backends/pi/bridgeExtension/piBridgeExtensionEnv';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import {
   PI_BROKER_SELECTIONS_ENV,
@@ -267,6 +268,55 @@ describe('happy tools bridge extension args', () => {
       expect(backend.options?.args?.[toolsFlagIndex + 1]?.split(',')).toContain('change_title');
     },
   );
+
+  it('names the host tool-call pipe in the session config only when the host serves the calls', () => {
+    process.env.PATH = '';
+    process.env.HAPPIER_PI_PATH = createFakeBin('pi');
+    const readConfig = (backend: unknown) => JSON.parse(
+      (backend as { options: { toolsBridgeConfigText: string } }).options.toolsBridgeConfigText,
+    ) as Record<string, unknown>;
+
+    const served = createPiBackend({
+      cwd: '/tmp',
+      env: {},
+      permissionMode: 'default',
+      happierSessionId: 'happy-session-1',
+      happyToolsBridge: baseBridge,
+      serveHostToolCalls: () => {},
+    });
+    const spawnedServe = createPiBackend({
+      cwd: '/tmp',
+      env: {},
+      permissionMode: 'default',
+      happierSessionId: 'happy-session-1',
+      happyToolsBridge: baseBridge,
+    });
+
+    expect(readConfig(served)).toEqual({ ...baseBridge.sessionConfig, hostToolsFd: PI_BRIDGE_HOST_TOOLS_FD });
+    expect(readConfig(spawnedServe)).toEqual(baseBridge.sessionConfig);
+  });
+
+  it('launches the native Pi terminal without RPC mode or the CI marker, keeping tool and thinking policy', () => {
+    process.env.PATH = '';
+    process.env.HAPPIER_PI_PATH = createFakeBin('pi');
+
+    const backendFor = (launchMode: 'rpc' | 'interactive') => createPiBackend({
+      cwd: '/tmp',
+      env: { HAPPIER_PI_THINKING_LEVEL: 'high' },
+      permissionMode: 'read-only',
+      happierSessionId: 'happy-session-1',
+      happyToolsBridge: baseBridge,
+      launchMode,
+    }) as unknown as { options: { args: string[]; env: Record<string, string> } };
+    const interactive = backendFor('interactive');
+    const rpc = backendFor('rpc');
+
+    expect(interactive.options.args).not.toContain('--mode');
+    expect(interactive.options.env).not.toHaveProperty('CI');
+    expect(rpc.options.args).toEqual(expect.arrayContaining(['--mode', 'rpc']));
+    expect(rpc.options.env.CI).toBe('1');
+    expect(interactive.options.args).toEqual(rpc.options.args.filter((arg) => arg !== '--mode' && arg !== 'rpc'));
+  });
 
   it('leaves Pi native and extension tools unfiltered in Auto mode', () => {
     process.env.PATH = '';

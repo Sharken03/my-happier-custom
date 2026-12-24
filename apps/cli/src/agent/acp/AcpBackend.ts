@@ -30,9 +30,10 @@ import type {
 import { redactBugReportSensitiveText } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
 import { createWriteStream, promises as fs } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type {
   AgentBackend,
+  AgentCancelOptions,
   AgentMessage,
   AgentMessageHandler,
   SessionId,
@@ -41,6 +42,8 @@ import type {
   AgentPromptPayload,
 } from '../core';
 import { logger } from '@/ui/logger';
+import { managedMcpDirectEndpoint } from '@/mcp/servers/managedMcpDirectEndpoint';
+import { normalizeAcpMcpCapabilities, type AcpMcpCapabilities } from './normalizeAcpMcpCapabilities';
 import { delay } from '@/utils/time';
 import { createSubprocessStderrAppender, type BoundedTextFileAppender } from '@/agent/runtime/subprocessArtifacts';
 import { createAcpStderrLogSummarizer } from './diagnostics/summarizeAcpStderrForLogs';
@@ -55,6 +58,7 @@ import {
   readSessionControlValueId,
 } from '@/agent/runtime/sessionControlIdentifiers';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
+import { resolvePathForComparison } from '@/utils/path/normalizePathForComparison';
 import packageJson from '../../../package.json';
 import {
   type TransportHandler,
@@ -109,12 +113,13 @@ import { type AcpToolCallTracker } from './updates/toolCalls/AcpToolCallTracker'
 import { createAcpToolCallLifecycle } from './updates/toolCalls/createAcpToolCallLifecycle';
 import { readPositiveIntEnv } from '@/utils/readPositiveIntEnv';
 import { createEventShapeLoggerForLog } from '@/diagnostics/eventShapeForLog';
-import type { AcpTurnOutcome } from './backend/turn/_types';
+import type { AcpFailedTurnContinuationDecider, AcpTurnOutcome } from './backend/turn/_types';
 import type { AcpProviderTurnSource, AcpProviderTurnSourceFactory, AcpProviderTurnSink } from './backend/turn/providerTurns';
 import { mapStopReasonToAcpTurnOutcome, readPromptStopReason } from './backend/turn/acpTurnCompletion';
-import { abortPendingAcpPermissionRequests } from './backend/permissions/acpPermissionFinalization';
+import { abortPendingAcpPermissionRequests, type AcpPendingPermissionAbortOptions } from './backend/permissions/acpPermissionFinalization';
 import { SessionControlApplyError } from '@/agent/runtime/sessionControlApplyError';
 import { buildAcpPromptContentBlocks } from './prompt/buildAcpPromptContentBlocks';
+import { buildAcpFormElicitationRegistration } from './elicitation/acpFormElicitation';
 import type {
   InFlightSteerDeliveryIdentity,
   InFlightSteerPromptOptions,
@@ -123,7 +128,8 @@ import {
   createAcpClientConnection,
   type AcpClientConnection,
 } from './connection/createAcpClientConnection';
-import { isAcpRequestError, loadAcpSdk } from './connection/acpSdk';
+import { isAcpRequestError, loadAcpSdk, requireLoadedAcpSdk } from './connection/acpSdk';
+import { resolveFilesystemTargetPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 import type {
   AcpClientConnectionHandlers,
   AcpExtensionHandlerContext,
@@ -135,6 +141,8 @@ import {
 } from './connection/sdkContractDisposition';
 import type { PermissionResult } from '@/agent/permissions/permissionResult';
 import type { PermissionMode } from '@/api/types';
+import { ProviderProcessExitError } from '@/agent/runtime/session/errors/ProviderProcessExitError';
+import { markAgentNativeSessionMissing } from '@/session/agentTransition/agentNativeSessionMissing';
 import { AcpPlanProjection, type NormalizedAcpPlanSnapshot } from './plans';
 
 function makeAbortError(message: string): Error {
@@ -174,6 +182,12 @@ export class AcpPromptSubmissionPhaseError extends Error {
   }
 }
 
+type OutstandingAcpSteerPrompt = {
+  written: boolean;
+  acknowledged: boolean;
+  acknowledge: () => void;
+};
+
 type AcpPromptExactFinalResponseEvidence = Readonly<{
   kind: 'exact_final_response';
   response: PromptResponse;
@@ -185,8 +199,15 @@ export type AcpPromptFinalResponseEvidence =
       kind: 'accepted_without_exact_final_response';
     }>;
 
+export type AcpPromptSubmissionOptions = Readonly<{
+  metadata?: unknown;
+  /** Identifies an input in Happier Pending. This is separate from provider-visible metadata. */
+  hostInputLocalId?: string;
+}>;
+
 export type AcpPromptSubmissionEvidence =
   | AcpPromptFinalResponseEvidence
+  | Readonly<{ kind: 'terminal_handoff' }>
   | Readonly<{
       kind: 'effect_may_have_occurred';
       finalResponseEvidence: Promise<AcpPromptFinalResponseEvidence>;
@@ -351,7 +372,26 @@ export type SessionConfigOption = Readonly<{
   options?: ReadonlyArray<Readonly<{ value: SessionConfigOptionValueId; name: string; description?: string }>>;
 }>;
 
-export type AcpPermissionCallContext = Readonly<{ permissionMode?: PermissionMode }>;
+const EXPLICIT_PROVIDER_PERMISSION_CONTEXT = { permissionMode: 'default', requiresExplicitDecision: true } as const;
+
+export type AcpPermissionCallContext = Readonly<{
+  permissionMode?: PermissionMode;
+  requiresExplicitDecision?: boolean;
+  /**
+   * The user's own prompt turn: its requests, pending ones included, answer to the session's permission mode as the
+   * user changes it. Work that outlives the turn keeps the policy it was admitted under instead.
+   */
+  followsSessionPolicy?: boolean;
+}>;
+
+/** Policies that may own the same provider request: identical admitted policies stand, anything else needs an explicit decision. */
+function mergeAdmittedPermissionContexts(
+  first: AcpPermissionCallContext | undefined,
+  second: AcpPermissionCallContext | undefined,
+): AcpPermissionCallContext {
+  if (!first || !second || first.requiresExplicitDecision || second.requiresExplicitDecision) return EXPLICIT_PROVIDER_PERMISSION_CONTEXT;
+  return first.permissionMode === second.permissionMode ? first : EXPLICIT_PROVIDER_PERMISSION_CONTEXT;
+}
 
 /**
  * Permission handler interface for ACP backends
@@ -393,7 +433,10 @@ export interface AcpPermissionHandler {
    *
    * This is intentionally event-driven from turn finalization/cancellation, not timer-based.
    */
-  abortPendingRequestsAndFlush?(reason: string): Promise<void>;
+  abortPendingRequestsAndFlush?(reason: string, options?: AcpPendingPermissionAbortOptions): Promise<void>;
+
+  /** Keep one pending request through the end of its turn because the provider keeps waiting on it. */
+  retainPendingRequestPastTurn?(requestId: string): boolean;
 }
 
 export type SessionMode = {
@@ -591,9 +634,9 @@ function isTruthyEnv(value: string | undefined): boolean {
 }
 
 export function isAcpFsEnabled(): boolean {
-  // Default ON: ACP agents that support the `fs` capability will route file reads/writes
-  // through the client (Happier). This is the only reliable way for Happier to enforce
-  // workspace boundaries for ACP backends.
+  // Default ON: ACP agents that support the `fs` capability route text reads/writes through
+  // Happier, so writes pass through the session permission policy with their path visible.
+  // This is not a sandbox: the agent keeps its own shell and local I/O as the same OS user.
   const raw = process.env.HAPPIER_ACP_FS;
   if (raw === undefined) return true;
   return isTruthyEnv(raw);
@@ -605,6 +648,7 @@ export function buildInitializeRequest(params: {
   planUpdates?: boolean;
   initializeMeta?: Record<string, unknown>;
   initializeClientCapabilitiesMeta?: Record<string, unknown>;
+  formElicitation?: boolean;
 }): InitializeRequest {
   const fsEnabled = isAcpFsEnabled();
   const initializeMeta =
@@ -621,6 +665,7 @@ export function buildInitializeRequest(params: {
     clientCapabilities: {
       ...(initializeClientCapabilitiesMeta ? { _meta: initializeClientCapabilitiesMeta } : {}),
       ...(params.planUpdates ? { plan: {} } : {}),
+      ...(params.formElicitation ? { elicitation: { form: {} } } : {}),
       fs: {
         readTextFile: fsEnabled,
         writeTextFile: fsEnabled,
@@ -633,88 +678,45 @@ export function buildInitializeRequest(params: {
   };
 }
 
-/** Apply workspace and permission policy to client filesystem calls, rechecking captured turn authority after I/O. */
+/**
+ * ACP has no permission-denied code; implementation-specific codes must sit outside the
+ * JSON-RPC/ACP reserved ranges, so a denied write uses this one with a readable message.
+ */
+export const ACP_FS_WRITE_DENIED_ERROR_CODE = 403;
+
+/**
+ * Serve ACP client filesystem calls as the session's OS user — the same reach the agent's own
+ * tools have — gating writes through the session permission policy and rechecking captured
+ * turn authority after I/O. Failures carry the path and cause in the JSON-RPC message.
+ */
 export function createAcpClientFsMethods(params: {
   cwd: string;
   permissionHandler?: AcpPermissionHandler;
   getPermissionContext?: () => AcpPermissionCallContext | undefined;
   captureRequestGuard?: (sessionId: string) => (() => void) | undefined;
 }): Required<Pick<AcpClientConnectionHandlers, 'readTextFile' | 'writeTextFile'>> {
-  const rootResolved = resolve(params.cwd);
-  const rootRealPromise = fs.realpath(rootResolved).catch(() => rootResolved);
-
-  const isWithinRoot = (root: string, target: string): boolean => {
-    const rel = relative(root, target);
-    return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel));
+  const resolveRequestPath = (path: unknown): string => {
+    const resolved = resolveFilesystemTargetPath({ targetPath: path, defaultDirectory: resolve(params.cwd) });
+    if (!resolved.valid) throw requireLoadedAcpSdk().RequestError.invalidParams({ path }, resolved.error);
+    return resolved.resolvedPath;
   };
 
-  const isWithinAnyRoot = (roots: string[], target: string): boolean => {
-    for (const root of roots) {
-      if (isWithinRoot(root, target)) return true;
-    }
-    return false;
-  };
-
-  const assertWithinCwd = async (targetPath: string, opts: { kind: 'read' | 'write' }): Promise<void> => {
-    const targetResolved = resolve(targetPath);
-    if (!isWithinRoot(rootResolved, targetResolved)) {
-      throw new Error(`Permission denied for ${opts.kind}TextFile (path traversal)`);
-    }
-
-    const rootReal = await rootRealPromise;
-    // `realpath()` can normalize the same directory into different spellings on some platforms
-    // (for example: Windows mapped drive letters vs UNC paths). Treat both spellings as valid roots.
-    const roots = rootReal === rootResolved ? [rootResolved] : [rootResolved, rootReal];
-    const resolveExistingAncestorRealPath = async (startPath: string): Promise<string> => {
-      let candidate = startPath;
-      while (true) {
-        const candidateReal = await fs.realpath(candidate).catch((error) => {
-          const errno = (error as NodeJS.ErrnoException | undefined)?.code;
-          if (errno === 'ENOENT') return null;
-          throw new Error(`Permission denied for ${opts.kind}TextFile (cannot resolve path)`);
-        });
-        if (candidateReal) return candidateReal;
-        const parent = dirname(candidate);
-        if (parent === candidate) {
-          throw new Error(`Permission denied for ${opts.kind}TextFile (cannot resolve path)`);
-        }
-        candidate = parent;
-      }
-    };
-
-    if (opts.kind === 'read') {
-      const targetReal = await fs.realpath(targetResolved).catch((error) => {
-        const errno = (error as NodeJS.ErrnoException | undefined)?.code;
-        if (errno === 'ENOENT') return targetResolved;
-        throw new Error(`Permission denied for ${opts.kind}TextFile (cannot resolve path)`);
-      });
-      if (!isWithinAnyRoot(roots, targetReal)) {
-        throw new Error(`Permission denied for ${opts.kind}TextFile (path traversal)`);
-      }
-      return;
-    }
-
-    const targetReal = await fs.realpath(targetResolved).catch((error) => {
-      const errno = (error as NodeJS.ErrnoException | undefined)?.code;
-      if (errno === 'ENOENT') return null;
-      throw new Error(`Permission denied for ${opts.kind}TextFile (cannot resolve path)`);
-    });
-    if (targetReal && !isWithinAnyRoot(roots, targetReal)) {
-      throw new Error(`Permission denied for ${opts.kind}TextFile (path traversal)`);
-    }
-
-    const existingAncestorReal = await resolveExistingAncestorRealPath(dirname(targetResolved));
-    if (!isWithinAnyRoot(roots, existingAncestorReal)) {
-      throw new Error(`Permission denied for ${opts.kind}TextFile (path traversal)`);
-    }
+  const toAcpFsError = (error: unknown, path: string): unknown => {
+    const sdk = requireLoadedAcpSdk();
+    if (error instanceof sdk.RequestError) return error;
+    const errno = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (errno === 'ENOENT') return sdk.RequestError.resourceNotFound(path);
+    const message = error instanceof Error ? error.message : String(error);
+    return sdk.RequestError.internalError({ path, ...(errno ? { errno } : {}) }, message);
   };
 
   const readTextFile: NonNullable<AcpClientConnectionHandlers['readTextFile']> = async (req) => {
     const assertRequestCurrent = params.captureRequestGuard?.(req.sessionId);
-    const targetPath = isAbsolute(req.path) ? resolve(req.path) : resolve(rootResolved, req.path);
-    await assertWithinCwd(targetPath, { kind: 'read' });
+    const targetPath = resolveRequestPath(req.path);
     assertRequestCurrent?.();
-    const full = await fs.readFile(targetPath, 'utf8');
+    const full = await fs.readFile(targetPath, 'utf8').catch((error: unknown) => {
+      throw toAcpFsError(error, targetPath);
+    });
     assertRequestCurrent?.();
     const line = typeof req.line === 'number' ? req.line : null;
     const limit = typeof req.limit === 'number' ? req.limit : null;
@@ -735,12 +737,19 @@ export function createAcpClientFsMethods(params: {
   const writeTextFile: NonNullable<AcpClientConnectionHandlers['writeTextFile']> = async (req) => {
     const assertRequestCurrent = params.captureRequestGuard?.(req.sessionId);
     const permissionContext = params.getPermissionContext?.();
-    const targetPath = isAbsolute(req.path) ? resolve(req.path) : resolve(rootResolved, req.path);
-    await assertWithinCwd(targetPath, { kind: 'write' });
+    const targetPath = resolveRequestPath(req.path);
     assertRequestCurrent?.();
     const reqRecord = asRecord(req) ?? {};
     const meta = asRecord(reqRecord._meta) ?? {};
     const toolCallId = typeof meta.toolCallId === 'string' ? meta.toolCallId : `acp-fs-write:${randomUUID()}`;
+
+    if (permissionContext?.requiresExplicitDecision && !params.permissionHandler) {
+      throw new (requireLoadedAcpSdk().RequestError)(
+        ACP_FS_WRITE_DENIED_ERROR_CODE,
+        `Permission denied: writing ${targetPath} requires approval`,
+        { path: targetPath, toolCallId },
+      );
+    }
 
     if (params.permissionHandler) {
       const result = await params.permissionHandler.handleToolCall(toolCallId, 'writeTextFile', {
@@ -754,14 +763,21 @@ export function createAcpClientFsMethods(params: {
         result.decision === 'approved_execpolicy_amendment';
 
       if (!approved) {
-        throw new Error(`Permission denied for writeTextFile (${toolCallId})`);
+        throw new (requireLoadedAcpSdk().RequestError)(
+          ACP_FS_WRITE_DENIED_ERROR_CODE,
+          `Permission denied: writing ${targetPath} was not approved`,
+          { path: targetPath, toolCallId },
+        );
       }
     }
 
     assertRequestCurrent?.();
-    await fs.mkdir(dirname(targetPath), { recursive: true });
+    const rethrowAsAcpFsError = (error: unknown): never => {
+      throw toAcpFsError(error, targetPath);
+    };
+    await fs.mkdir(dirname(targetPath), { recursive: true }).catch(rethrowAsAcpFsError);
     assertRequestCurrent?.();
-    await fs.writeFile(targetPath, req.content, 'utf8');
+    await fs.writeFile(targetPath, req.content, 'utf8').catch(rethrowAsAcpFsError);
     return {};
   };
 
@@ -778,8 +794,8 @@ export interface AcpBackendOptions {
   /** Working directory for the agent */
   cwd: string;
 
-  /** Command to spawn the ACP agent */
-  command: string;
+  /** Command to spawn when the provider does not supply one at launch. */
+  command?: string;
 
   /** Arguments for the agent command */
   args?: string[];
@@ -787,11 +803,25 @@ export interface AcpBackendOptions {
   /** Environment variables to pass to the agent */
   env?: NodeJS.ProcessEnv;
 
-  /** Provider-owned, process-scoped launch materialization performed immediately before spawn. */
-  prepareProcessLaunch?: () => Promise<Readonly<{
+  /**
+   * Provider-owned, process-scoped launch materialization performed immediately before spawn.
+   * `loadSessionId` names the provider session the process is spawned to load, if any.
+   */
+  prepareProcessLaunch?: (context: Readonly<{ loadSessionId: string | null }>) => Promise<Readonly<{
     command?: string;
     args?: readonly string[];
     env?: NodeJS.ProcessEnv;
+    unsetEnv?: readonly string[];
+    providerTurnSource?: AcpProviderTurnSourceFactory;
+    /** Some providers accept unknown ids in session/load and silently open empty history. */
+    requireListedSessionOnLoad?: boolean;
+    /**
+     * Reopen with `session/resume` (no history replay) when the agent advertises it. Opt-in per provider:
+     * an agent may advertise resume yet set up the reopened session differently from `session/load`.
+     */
+    preferSessionResume?: boolean;
+    /** Provider-owned admission of the initialized agent; throwing stops startup before any session request. */
+    admitInitializedAgent?: (agent: Readonly<{ version: string | null }>) => void;
     cleanup?: () => void | Promise<void>;
   }>>;
 
@@ -828,6 +858,12 @@ export interface AcpBackendOptions {
   /** Provider-owned handlers for non-standard ACP extension requests/notifications. */
   extensionHandlers?: AcpExtensionHandlers;
 
+  /**
+   * Advertise ACP form elicitation and answer `elicitation/create` through the session's structured
+   * question owner. Takes effect only with a `permissionHandler`, which owns those questions.
+   */
+  formElicitation?: boolean;
+
   /** Provider-owned request metadata for an exactly correlated secondary prompt-completion signal. */
   promptCompletion?: Readonly<{
     buildRequestMeta: (params: Readonly<{ correlationId: string }>) => Readonly<Record<string, unknown>>;
@@ -836,8 +872,29 @@ export interface AcpBackendOptions {
   /** Provider-owned projection/application for model metadata not standardized by ACP. */
   sessionModelAdapter?: AcpSessionModelAdapter;
 
+  /**
+   * Provider hook run before each prompt goes to the agent, for example to move a prompt off a
+   * model whose quota is used up. It may set the session model and post a status line to the
+   * chat. A failure is logged and the prompt is sent as it is.
+   */
+  beforePrompt?: (context: Readonly<{
+    modelState: Readonly<SessionModelState> | null;
+    setModel: (modelId: string) => Promise<void>;
+    notify: (message: string) => void;
+  }>) => Promise<void>;
+
   /** False hides and rejects mode controls when the provider's semantics are not supported. */
   sessionModesEnabled?: boolean;
+
+  /** Restrict native modes to the negotiated workflow and permission modes supported by the adapter. */
+  isSessionModeAllowed?: (modeId: string, agentVersion: string | undefined) => boolean;
+  isWorkflowSessionMode?: (modeId: string) => boolean;
+  resolveBuildSessionModeId?: (advertisedModes: ReadonlyArray<{ id: string }>) => string | null;
+
+  projectPlanReview?: (request: RequestPermissionRequest) => Readonly<{
+    plan?: string;
+    choices: ReadonlyArray<Readonly<{ id: string; label: string; approved: boolean }>>;
+  }> | null;
 
   /** Provider-required native mode, applied before a new, resumed, or forked session becomes usable. */
   initialSessionModeId?: string;
@@ -892,12 +949,16 @@ export type NegotiatedAcpSessionCapabilities = Readonly<{
   list: boolean;
   close: boolean;
   delete: boolean;
+  fork: boolean;
+  resume: boolean;
 }>;
 
 const NO_NEGOTIATED_ACP_SESSION_CAPABILITIES: NegotiatedAcpSessionCapabilities = Object.freeze({
   list: false,
   close: false,
   delete: false,
+  fork: false,
+  resume: false,
 });
 
 /** A session method the agent's own handshake did not advertise; never retried against the agent. */
@@ -933,6 +994,8 @@ function readAcpNegotiatedSessionCapabilities(agentCapabilities: unknown): Negot
     list: advertises('list'),
     close: advertises('close'),
     delete: advertises('delete'),
+    fork: advertises('fork'),
+    resume: advertises('resume'),
   });
 }
 
@@ -945,11 +1008,20 @@ function readAcpListedSessionUpdatedAtMs(value: unknown): number | null {
 /**
  * ACP backend using the official @agentclientprotocol/sdk
  */
+/** ACP's JSON-RPC "Resource not found"; on `session/load` it means the native conversation is gone. */
+const ACP_RESOURCE_NOT_FOUND_ERROR_CODE = -32002;
+
 export class AcpBackend implements AgentBackend {
   private listeners: AgentMessageHandler[] = [];
   private readonly providerTurnEventListeners = new Set<() => void>();
   private process: ChildProcess | null = null;
   private spawnedProcessEnv: NodeJS.ProcessEnv = {};
+  private spawnedProviderTurnSource?: AcpProviderTurnSourceFactory;
+  private requireListedSessionOnLoad = false;
+  private preferSessionResume = false;
+  /** A caller is capturing the replayed history, so the session must be reopened with `session/load`. */
+  private historyReplayRequested = false;
+  private admitInitializedAgent: ((agent: Readonly<{ version: string | null }>) => void) | null = null;
   private processLaunchCleanup: (() => void | Promise<void>) | null = null;
   private stderrAppender: BoundedTextFileAppender | null = null;
   private readonly summarizeStderrForLogs = createAcpStderrLogSummarizer();
@@ -960,6 +1032,8 @@ export class AcpBackend implements AgentBackend {
   private acpSessionId: string | null = null;
   private negotiatedSessionCapabilities: NegotiatedAcpSessionCapabilities = NO_NEGOTIATED_ACP_SESSION_CAPABILITIES;
   private negotiatedSessionLoadSupport: boolean | null = null;
+  private negotiatedAgentVersion: string | undefined;
+  private negotiatedMcpCapabilities: AcpMcpCapabilities | null = null;
   private disposed = false;
   private disposePromise: Promise<void> | null = null;
   private replayCapture: AcpReplayCapture | null = null;
@@ -968,6 +1042,7 @@ export class AcpBackend implements AgentBackend {
   /** Sole standard/proprietary plan replace/merge/fingerprint owner. */
   private readonly plans: AcpPlanProjection;
   private planStatePublisher: ((snapshot: NormalizedAcpPlanSnapshot) => Promise<void>) | null = null;
+  private failedTurnContinuation: AcpFailedTurnContinuationDecider | null = null;
   /** Pending permission requests that need response */
   private pendingPermissions = new Map<string, (response: RequestPermissionResponse) => void>();
 
@@ -983,6 +1058,7 @@ export class AcpBackend implements AgentBackend {
   private sessionModeState: SessionModeState | null = null;
   private sessionModelState: SessionModelState | null = null;
   private sessionConfigOptionsState: ReadonlyArray<SessionConfigOption> | null = null;
+  private sessionConfigOptionsAwaitingReadback = false;
 
   getSessionModeState(): SessionModeState | null {
     return this.sessionModeState;
@@ -1026,8 +1102,17 @@ export class AcpBackend implements AgentBackend {
   private providerCancellation: Promise<void> | null = null;
   private providerSourceLifetime: AbortController | null = null;
   private readonly providerToolContexts = new Map<string, AcpPermissionCallContext>();
+  /** Provider permission requests for tracked tool calls that wait on the permission handler. */
+  private readonly unansweredProviderPermissions = new Map<string, { withdrawn: boolean }>();
   private readonly providerContinuations = new Map<string, AcpPermissionCallContext | null>();
+  /**
+   * The one policy every background command of this provider source was admitted under (since the last in-place
+   * permission change), or the explicit-decision policy when they differ.
+   */
+  private providerBackgroundPermissionContext: AcpPermissionCallContext | null = null;
   private providerTurn: Readonly<{ generation: number; turnId: string; lifetime: AbortController }> | null = null;
+  /** Whether the host has begun a turn whose prompt has not reached the agent yet. */
+  private isHostTurnStartPending: () => boolean = () => false;
   private activePermissionContext: AcpPermissionCallContext | undefined;
   private turnGeneration = 0;
   private closedTurnGeneration: number | null = null;
@@ -1074,6 +1159,7 @@ export class AcpBackend implements AgentBackend {
       }),
       onCallClosed: ({ callId, reason, activeSize }) => {
         logger.debug(`[AcpBackend] Tool call closed: ${callId} (${reason}); active=${activeSize}`);
+        if (reason === 'terminal') this.withdrawProviderAbandonedPermission(callId);
         if ((reason === 'terminal' || reason === 'timeout') && activeSize === 0 && !this.disposed) {
           if (this.idleTimeout) {
             clearTimeout(this.idleTimeout);
@@ -1095,6 +1181,7 @@ export class AcpBackend implements AgentBackend {
     this.activePermissionContext = undefined;
     this.providerToolContexts.clear();
     this.providerContinuations.clear();
+    this.providerBackgroundPermissionContext = null;
     try {
       const outcome = await withGracefulTeardownBound(Promise.resolve().then(() => source?.dispose()));
       if (outcome === 'timed_out') {
@@ -1112,8 +1199,7 @@ export class AcpBackend implements AgentBackend {
     if (!source) return;
     await source.catchUp({
       ...(permissionToolCallId ? { permissionToolCallId } : {}),
-      foregroundActive: this.dispatchedPromptTurnGeneration === this.turnGeneration
-        && this.waitingForResponse && !this.isCurrentTurnGenerationClosed(),
+      foregroundActive: this.isForegroundPromptTurnActive(),
       signal: lifetime?.signal,
     });
     if (source !== this.providerSource || lifetime !== this.providerSourceLifetime || lifetime?.signal.aborted) {
@@ -1121,9 +1207,36 @@ export class AcpBackend implements AgentBackend {
     }
   }
 
+  private isForegroundPromptTurnActive(): boolean {
+    return this.dispatchedPromptTurnGeneration === this.turnGeneration
+      && this.waitingForResponse && !this.isCurrentTurnGenerationClosed();
+  }
+
+  /** Hand live updates the provider source claims to that source; replayed history and foreign sessions stay generic. */
+  private withholdProviderClaimedUpdates(sessionId: unknown, updateCandidates: unknown[]): unknown[] {
+    const source = this.providerSource;
+    if (!source?.claimLiveUpdate || this.replayCapture || this.disposed || sessionId !== this.acpSessionId) {
+      return updateCandidates;
+    }
+    const foregroundActive = this.isForegroundPromptTurnActive();
+    const claimed: SessionUpdate[] = [];
+    const unclaimed = updateCandidates.filter((candidate) => {
+      if (typeof asRecord(candidate)?.sessionUpdate !== 'string'
+        || !source.claimLiveUpdate?.(candidate as SessionUpdate, { foregroundActive })) return true;
+      claimed.push(candidate as SessionUpdate);
+      return false;
+    });
+    if (claimed.length === 0) return unclaimed;
+    const mirrors = buildStructuredAgentMessageChunkMirrorSet(claimed);
+    return mirrors.size === 0 ? unclaimed : unclaimed.filter((candidate) => {
+      const update = asRecord(candidate);
+      return !update || !shouldSkipLegacyMessageChunkMirror(update as SessionUpdate, mirrors);
+    });
+  }
+
   /** Reject filesystem requests outside the active admitted turn, including the cancellation/reload interval. */
   private assertClientFsRequestOwnership(sessionId: string): void {
-    if (!this.options.providerTurnSource) return;
+    if (!this.spawnedProviderTurnSource) return;
     if (
       this.disposed || sessionId !== this.acpSessionId || this.providerCancellation
       || !this.providerSource || !this.activePermissionContext
@@ -1135,7 +1248,7 @@ export class AcpBackend implements AgentBackend {
 
   /** Recheck originating turn authority after filesystem awaits, including cancellation and successor turns. */
   private captureClientFsRequestOwnership(sessionId: string): (() => void) | undefined {
-    if (!this.options.providerTurnSource) return;
+    if (!this.spawnedProviderTurnSource) return;
     this.assertClientFsRequestOwnership(sessionId);
     const generation = this.turnGeneration;
     const lifetime = this.providerSourceLifetime;
@@ -1151,37 +1264,112 @@ export class AcpBackend implements AgentBackend {
   private captureProviderToolContext(toolCallId: string): void {
     if (!this.providerSourceLifetime || !this.waitingForResponse || this.isCurrentTurnGenerationClosed()
       || !this.activePermissionContext || !this.toolCalls.get(toolCallId) || this.providerToolContexts.has(toolCallId)) return;
-    this.providerToolContexts.set(toolCallId, this.activePermissionContext);
+    this.providerToolContexts.set(toolCallId, this.admittedPolicyOf(this.activePermissionContext));
+  }
+
+  /** The concrete policy a context stands for now: the user's turn answers to the session's current mode. */
+  private admittedPolicyOf(context: AcpPermissionCallContext): AcpPermissionCallContext {
+    return context.followsSessionPolicy ? this.currentSessionPermissionContext() : context;
   }
 
   /**
-   * Attach one source to the native session and admit only descendants of witnessed tool calls.
+   * Unattributed provider work may belong to the foreground turn or to resumed background work, so it keeps
+   * a policy only when both were admitted under it; any difference requires an explicit decision.
+   */
+  private getLivePermissionContext(): AcpPermissionCallContext | undefined {
+    const background = this.providerBackgroundPermissionContext;
+    const active = this.activePermissionContext?.followsSessionPolicy ? this.userTurnPermissionContext() : this.activePermissionContext;
+    if (this.providerSource?.hasUnattributedWork?.() !== true || !background) return active;
+    return mergeAdmittedPermissionContexts(active && this.admittedPolicyOf(active), background);
+  }
+
+  /**
+   * A permission mode the user changes in the running session is a new policy boundary, as a restart was: unattributed
+   * work then answers only to the background tasks still registered, under the policy each was admitted with.
+   */
+  rebasePermissionPolicyOnLiveWork(): void {
+    let live: AcpPermissionCallContext | null = null;
+    for (const context of this.providerContinuations.values()) {
+      if (context) live = live ? mergeAdmittedPermissionContexts(live, context) : context;
+    }
+    this.providerBackgroundPermissionContext = live;
+  }
+
+  /**
+   * A provider can finish a tool call without waiting for its permission answer (agents give up on an unanswered
+   * subagent request). The request is withdrawn with it so its prompt, notifications and steering hold end too.
+   */
+  private withdrawProviderAbandonedPermission(toolCallId: string): void {
+    const pending = this.unansweredProviderPermissions.get(toolCallId);
+    if (!pending || pending.withdrawn) return;
+    pending.withdrawn = this.options.permissionHandler?.cancelPendingRequest?.(
+      toolCallId, 'The agent closed the tool call without waiting for an answer',
+    ) === true;
+    if (pending.withdrawn) logger.debug(`[AcpBackend] Withdrew the permission request the agent abandoned: ${toolCallId}`);
+  }
+
+  /** The user's own prompt turn follows the session's permission mode as it changes. */
+  private userTurnPermissionContext(): AcpPermissionCallContext {
+    return Object.freeze({ ...this.currentSessionPermissionContext(), followsSessionPolicy: true });
+  }
+
+  /** The policy the session admits new foreground work under right now. */
+  private currentSessionPermissionContext(): AcpPermissionCallContext {
+    return Object.freeze({
+      permissionMode: this.options.getPermissionMode?.() ?? this.options.permissionMode ?? 'default',
+    });
+  }
+
+  /**
+   * Attach one source to the native session. Only witnessed descendants can inherit an originating policy.
    * Every callback is bound to this lifetime; source failure retires the native connection.
    */
   private async startProviderTurnSource(): Promise<void> {
-    if (!this.options.providerTurnSource || !this.acpSessionId) return;
+    if (!this.spawnedProviderTurnSource || !this.acpSessionId) return;
     await this.stopProviderTurnSource();
     const lifetime = new AbortController();
     this.providerSourceLifetime = lifetime;
     const sessionId = this.acpSessionId;
     const current = () => !this.disposed && !lifetime.signal.aborted
       && this.providerSourceLifetime === lifetime && this.acpSessionId === sessionId;
-    const source = await this.options.providerTurnSource({
+    const source = await this.spawnedProviderTurnSource({
       sessionId, cwd: this.options.cwd, env: { ...this.spawnedProcessEnv }, signal: lifetime.signal,
-      registerContinuation: ({ id, parentToolCallId }) => {
+      agentVersion: this.negotiatedAgentVersion,
+      registerContinuation: ({ id, parentToolCallId, keepToolCallOpen }) => {
         const context = this.providerToolContexts.get(parentToolCallId);
         if (!current() || !readNonBlankOpaqueIdentifier(id) || !context || this.providerContinuations.has(id)) return false;
+        // A call still waiting for its permission answer outlives the turn only together with that request.
+        if (this.toolCalls.get(parentToolCallId)?.snapshot.status === 'pending' && !(
+          this.unansweredProviderPermissions.has(parentToolCallId)
+          && this.options.permissionHandler?.retainPendingRequestPastTurn?.(parentToolCallId) === true
+        )) return false;
         this.providerContinuations.set(id, context);
+        this.providerBackgroundPermissionContext = mergeAdmittedPermissionContexts(
+          this.providerBackgroundPermissionContext ?? context, context,
+        );
+        if (keepToolCallOpen) this.toolCalls.detachFromTurn(parentToolCallId);
         return true;
       },
       releaseToolCalls: (ids) => {
         if (current()) for (const id of ids) this.providerToolContexts.delete(id);
       },
+      releaseClaimedUpdates: (updates) => {
+        if (!current()) return;
+        for (const update of updates) {
+          void this.handleSessionUpdate({ sessionId, update } as SessionNotification, undefined, { releasedByProvider: true })
+            .catch((error: unknown) => logger.debug('[AcpBackend] Failed to handle a released provider update:', error));
+        }
+      },
       beginContinuation: ({ id, turnId }): AcpProviderTurnSink | null => {
-        const context = this.providerContinuations.get(id);
+        // Provider work resumed with no attributable task descends from this source's background work: it keeps the one
+        // policy that work and the session's current policy share, and needs an explicit decision otherwise.
+        const background = this.providerBackgroundPermissionContext;
+        const context = id === undefined
+          ? (background ? mergeAdmittedPermissionContexts(background, this.currentSessionPermissionContext()) : this.currentSessionPermissionContext())
+          : this.providerContinuations.get(id);
         if (!current() || !context || !readNonBlankOpaqueIdentifier(turnId)
-          || this.waitingForResponse || this.activePromptRpc || this.providerTurn) return null;
-        this.providerContinuations.set(id, null);
+          || this.waitingForResponse || this.activePromptRpc || this.providerTurn || this.isHostTurnStartPending()) return null;
+        if (id !== undefined) this.providerContinuations.set(id, null);
         this.beginResponseTurn(context);
         const turn = { generation: this.turnGeneration, turnId, lifetime };
         this.providerTurn = turn;
@@ -1227,6 +1415,16 @@ export class AcpBackend implements AgentBackend {
     this.providerSource = source;
   }
 
+  /** The provider source's own record of the model that ran; a failed read leaves usage without a model. */
+  private readProviderExecutedModelId(): string | null {
+    try {
+      return readNonBlankOpaqueIdentifier(this.providerSource?.readExecutedModelId?.()) ?? null;
+    } catch (error) {
+      logger.debug('[AcpBackend] Provider could not name the executed model', error);
+      return null;
+    }
+  }
+
   /** Start a new response generation with its admitted policy, retiring timers and settlement state from the prior turn. */
   private beginResponseTurn(permissionContext?: AcpPermissionCallContext): void {
     this.turnGeneration++;
@@ -1256,6 +1454,24 @@ export class AcpBackend implements AgentBackend {
       clearTimeout(this.postIdleWithoutAssistantMessageTimeout);
       this.postIdleWithoutAssistantMessageTimeout = null;
     }
+  }
+
+  /**
+   * A host turn owns the session from the moment it begins, before its prompt is sent: work the agent
+   * resumes on its own meanwhile waits for that prompt (which absorbs it) instead of taking its place.
+   */
+  setHostTurnStartPending(isPending: () => boolean): void {
+    this.isHostTurnStartPending = isPending;
+  }
+
+  /**
+   * The runtime decides whether a turn the provider answered continues with one more prompt to the
+   * same session (a transient provider failure after the model had already answered). The turn stays
+   * open while the decision runs and while the continuation is answered, like an outstanding steer;
+   * the continuation's own answer is decided again, so the decider owns the budget.
+   */
+  setFailedTurnContinuation(decide: AcpFailedTurnContinuationDecider): void {
+    this.failedTurnContinuation = decide;
   }
 
   setPlanStatePublisher(
@@ -1337,14 +1553,20 @@ export class AcpBackend implements AgentBackend {
   }
 
   private buildAcpMcpServersForSessionRequest(): NewSessionRequest['mcpServers'] {
-    return Object.entries(this.options.mcpServers ?? {}).map(([name, config]) => ({
-      name,
-      command: config.command,
-      args: config.args || [],
-      env: config.env
-        ? Object.entries(config.env).map(([envName, envValue]) => ({ name: envName, value: envValue }))
-        : [],
-    } satisfies NewSessionRequest['mcpServers'][number]));
+    return Object.entries(this.options.mcpServers ?? {}).map(([name, config]): NewSessionRequest['mcpServers'][number] => {
+      const remote = config[managedMcpDirectEndpoint];
+      if (remote && this.negotiatedMcpCapabilities?.[remote.transport]) {
+        return { name, type: remote.transport, url: remote.url, headers: [] };
+      }
+      return {
+        name,
+        command: config.command,
+        args: config.args ?? [],
+        env: config.env
+          ? Object.entries(config.env).map(([envName, envValue]) => ({ name: envName, value: envValue }))
+          : [],
+      };
+    });
   }
 
   private readMcpStartupFailure(request: NewSessionRequest, error: unknown): Readonly<{
@@ -1390,9 +1612,12 @@ export class AcpBackend implements AgentBackend {
     const connection = this.connection;
     this.process = null;
     this.connection = null;
+    this.activePromptRpc = null;
     this.acpSessionId = null;
     this.negotiatedSessionCapabilities = NO_NEGOTIATED_ACP_SESSION_CAPABILITIES;
     this.negotiatedSessionLoadSupport = null;
+    this.negotiatedAgentVersion = undefined;
+    this.negotiatedMcpCapabilities = null;
 
     connection?.close();
 
@@ -1422,6 +1647,10 @@ export class AcpBackend implements AgentBackend {
     const cleanup = this.processLaunchCleanup;
     this.processLaunchCleanup = null;
     this.spawnedProcessEnv = {};
+    this.spawnedProviderTurnSource = undefined;
+    this.requireListedSessionOnLoad = false;
+    this.preferSessionResume = false;
+    this.admitInitializedAgent = null;
     if (!cleanup) return;
     try {
       await cleanup();
@@ -1430,7 +1659,7 @@ export class AcpBackend implements AgentBackend {
     }
   }
 
-  private buildSpawnEnv(): NodeJS.ProcessEnv {
+  private buildSpawnEnv(launchUnsetEnv: readonly string[] = []): NodeJS.ProcessEnv {
     const inheritedEnv: NodeJS.ProcessEnv = { ...process.env };
     const unsetEnvKeys = new Set(
       (this.options.unsetEnv ?? [])
@@ -1444,7 +1673,14 @@ export class AcpBackend implements AgentBackend {
         }
       }
     }
-    return { ...inheritedEnv, ...this.options.env };
+    const env = { ...inheritedEnv, ...this.options.env };
+    const launchUnsetKeys = new Set(launchUnsetEnv.map((key) => key.toLowerCase()));
+    if (launchUnsetKeys.size > 0) {
+      for (const key of Object.keys(env)) {
+        if (launchUnsetKeys.has(key.toLowerCase())) delete env[key];
+      }
+    }
+    return env;
   }
 
   private resetExtensionAbortControllerForTurn(): void {
@@ -1490,7 +1726,7 @@ export class AcpBackend implements AgentBackend {
     };
   }
 
-  private async createConnectionAndInitialize(params: { operationId: string }): Promise<{
+  private async createConnectionAndInitialize(params: { operationId: string; loadSessionId?: string }): Promise<{
     initTimeout: number;
     negotiatedSessionLoadSupport: boolean;
     negotiatedSessionCapabilities: NegotiatedAcpSessionCapabilities;
@@ -1503,7 +1739,7 @@ export class AcpBackend implements AgentBackend {
   }
 
   /** Finalize the launch environment before ACP setup so the process and its journal observer share one configuration. */
-  private async createUnlockedConnectionAndInitialize(params: { operationId: string }): Promise<{
+  private async createUnlockedConnectionAndInitialize(params: { operationId: string; loadSessionId?: string }): Promise<{
     initTimeout: number;
     negotiatedSessionLoadSupport: boolean;
     negotiatedSessionCapabilities: NegotiatedAcpSessionCapabilities;
@@ -1525,19 +1761,25 @@ export class AcpBackend implements AgentBackend {
       if (this.disposed) {
         throw new Error('Backend has been disposed');
       }
-      const preparedLaunch = await this.options.prepareProcessLaunch?.();
+      const preparedLaunch = await this.options.prepareProcessLaunch?.({ loadSessionId: params.loadSessionId ?? null });
       this.processLaunchCleanup = preparedLaunch?.cleanup ?? null;
       // dispose() may have finished during the awaits above; it found no child to stop.
       if (this.disposed) {
         throw new Error('Backend has been disposed');
       }
 
-      this.spawnedProcessEnv = { ...this.buildSpawnEnv(), ...preparedLaunch?.env };
+      const command = preparedLaunch?.command ?? this.options.command;
+      if (!command) throw new Error('ACP process launch did not provide a command');
+      this.spawnedProviderTurnSource = preparedLaunch?.providerTurnSource ?? this.options.providerTurnSource;
+      this.requireListedSessionOnLoad = preparedLaunch?.requireListedSessionOnLoad === true;
+      this.preferSessionResume = preparedLaunch?.preferSessionResume === true;
+      this.admitInitializedAgent = preparedLaunch?.admitInitializedAgent ?? null;
+      this.spawnedProcessEnv = { ...this.buildSpawnEnv(preparedLaunch?.unsetEnv), ...preparedLaunch?.env };
 
       // Spawn the ACP agent process.
       // Use cross-spawn so Windows quoting/.cmd resolution is handled safely without joining args.
       const spec = buildAcpSpawnSpec({
-        command: preparedLaunch?.command ?? this.options.command,
+        command,
         args: preparedLaunch?.args ? [...preparedLaunch.args] : (this.options.args || []),
         cwd: this.options.cwd,
         env: this.spawnedProcessEnv,
@@ -1629,10 +1871,14 @@ export class AcpBackend implements AgentBackend {
 
 	      if (!this.disposed && (hasSignal || hasNonZeroCode || hasUnknownExit)) {
 	        logger.debug(`[AcpBackend] Process exited with code ${code}, signal ${signal}`);
-	        const detail = hasSignal ? `Signal: ${signal}` : `Exit code: ${typeof code === 'number' ? code : 1}`;
+	        const exitError = new ProviderProcessExitError({
+	          exitCode: typeof code === 'number' ? code : null,
+	          signal: hasSignal ? signal : null,
+	        });
+	        const detail = exitError.message;
 	        this.lastProcessExitDetail = detail;
-	        this.failPendingResponseWait(new Error(detail));
-	        this.emit({ type: 'status', status: 'error', detail });
+	        this.failPendingResponseWait(exitError);
+	        this.emit({ type: 'status', status: 'error', detail, error: exitError });
 	      }
 
 	      void this.stderrAppender?.close().catch(() => {});
@@ -1776,15 +2022,39 @@ export class AcpBackend implements AgentBackend {
       maxMultilineBytes,
     });
 
-    // Create ndJSON stream for ACP
+    // Keep the response boundary at ingress. SDK notification handlers and
+    // prompt settlement can both await work after these frames arrive.
+    let foregroundPrompt: { id: string | number; generation: number; responded: boolean } | undefined;
     const stream = createAcpNdJsonStream(writable, filteredReadable, {
+      onMessageWriting: (message) => {
+        if (!this.providerSource?.foregroundUpdatesEndAtPromptResponse
+          || !('method' in message) || message.method !== 'session/prompt' || !('id' in message)
+          || (typeof message.id !== 'string' && typeof message.id !== 'number')
+          || asRecord(message.params)?.sessionId !== this.acpSessionId
+          || this.dispatchedPromptTurnGeneration !== this.turnGeneration
+          || foregroundPrompt?.generation === this.turnGeneration) return;
+        foregroundPrompt = { id: message.id, generation: this.turnGeneration, responded: false };
+      },
+      shouldReadMessage: (message) => {
+        if (!foregroundPrompt || foregroundPrompt.generation !== this.turnGeneration || !asRecord(message)) return true;
+        if (!('method' in message)) {
+          if ('id' in message && message.id === foregroundPrompt.id) foregroundPrompt.responded = true;
+          return true;
+        }
+        if (!foregroundPrompt.responded || !this.providerSource?.foregroundUpdatesEndAtPromptResponse
+          || this.replayCapture || message.method !== 'session/update') return true;
+        const params = asRecord(message.params);
+        const update = asRecord(params?.update);
+        const updateType = typeof update?.sessionUpdate === 'string' ? update.sessionUpdate : undefined;
+        return params?.sessionId !== this.acpSessionId || !isPromptTurnSessionUpdateType(updateType);
+      },
       onMessageWritten: (message) => {
         this.observeAcpTransportMessageWritten(message);
       },
     });
 
     // Create client handlers. The generic connection owner registers these on the public SDK app API.
-    const clientHandlers: AcpClientConnectionHandlers = {
+    const providerClientHandlers: AcpClientConnectionHandlers = {
       sessionUpdate: async (params: SessionNotification) => {
         await this.handleSessionUpdate(params);
       },
@@ -1793,6 +2063,7 @@ export class AcpBackend implements AgentBackend {
         const requestSessionId = typeof params.sessionId === 'string' ? params.sessionId : (this.acpSessionId ?? '');
         const toolCall = extendedParams.toolCall;
         const options = extendedParams.options || [];
+        const planReview = this.options.projectPlanReview?.(params);
         // ACP spec: toolCall.toolCallId is the correlation ID. Fall back to legacy fields when needed.
         const toolCallId =
           (typeof toolCall?.toolCallId === 'string' && toolCall.toolCallId.trim().length > 0)
@@ -1809,15 +2080,26 @@ export class AcpBackend implements AgentBackend {
             return { outcome: { outcome: 'cancelled' } };
           }
         }
-        const permissionContext = this.activePermissionContext;
+        const modeState = this.sessionModeState;
+        const selectedBuildMode = modeState && this.options.resolveBuildSessionModeId?.(modeState.availableModes);
+        // A provider with delegated approvals can still require a decision under one of its own rules.
+        // Keep that reverse request explicit. Client-side effects such as fs/write_text_file keep their host policy.
+        const permissionContext = planReview || (selectedBuildMode && selectedBuildMode !== this.options.initialSessionModeId)
+          ? EXPLICIT_PROVIDER_PERMISSION_CONTEXT
+          : this.getLivePermissionContext();
         const permissionTurnGeneration = this.turnGeneration;
         const tracksForeground = this.transport.getPermissionRequestScope?.() !== 'session';
         const hasSessionPolicy = !tracksForeground && this.options.permissionHandler !== undefined;
         const admitted = requestSessionId === this.acpSessionId && !this.disposed
           && (hasSessionPolicy || (this.waitingForResponse && !this.isCurrentTurnGenerationClosed()));
+        const permissionSourceLifetime = this.providerSourceLifetime;
+        const ownsCurrentTurn = () => permissionTurnGeneration === this.turnGeneration
+          && this.waitingForResponse && !this.isCurrentTurnGenerationClosed();
+        // A request for a call the provider source kept running past its turn stays owned by that source.
+        const outlivedItsTurn = () => permissionSourceLifetime !== null
+          && permissionSourceLifetime === this.providerSourceLifetime && this.providerContinuations.has(toolCallId);
         const isCurrentPermissionRequest = () => admitted && requestSessionId === this.acpSessionId
-          && !this.disposed && (hasSessionPolicy || (permissionTurnGeneration === this.turnGeneration
-            && this.waitingForResponse && !this.isCurrentTurnGenerationClosed()));
+          && !this.disposed && (hasSessionPolicy || ownsCurrentTurn() || outlivedItsTurn());
         const withdrawPermissionRequest = (): RequestPermissionResponse => {
           logger.warn('[AcpBackend] Withdrew permission request without current ownership', {
             reason: requestSessionId !== this.acpSessionId ? 'session_mismatch'
@@ -1825,7 +2107,9 @@ export class AcpBackend implements AgentBackend {
           });
           return { outcome: { outcome: 'cancelled' } };
         };
-        if (!isCurrentPermissionRequest()) return withdrawPermissionRequest();
+        if (!isCurrentPermissionRequest() || (permissionContext?.requiresExplicitDecision && !this.options.permissionHandler)) {
+          return withdrawPermissionRequest();
+        }
         if (tracksForeground) {
           this.observeProviderTurnEvent(requestSessionId);
         }
@@ -1836,7 +2120,7 @@ export class AcpBackend implements AgentBackend {
           toolCallId,
           toolCallIdToNameMap: { get: (id) => tracksForeground ? this.toolCalls.get(id)?.toolName : undefined },
         });
-        const input = extractPermissionInputWithFallback(
+        const input = planReview ?? extractPermissionInputWithFallback(
           extendedParams as PermissionRequestLike,
           toolCallId,
           {
@@ -1857,7 +2141,7 @@ export class AcpBackend implements AgentBackend {
         });
 
         // If the agent re-prompts with the same toolCallId, reuse the previous selection when possible.
-        const cachedOptionId = tracksForeground ? this.lastSelectedPermissionOptionIdByToolCallId.get(toolCallId) : undefined;
+        const cachedOptionId = tracksForeground && !planReview ? this.lastSelectedPermissionOptionIdByToolCallId.get(toolCallId) : undefined;
         if (cachedOptionId && options.some((opt) => opt.optionId === cachedOptionId)) {
           logger.debug(`[AcpBackend] Duplicate permission prompt for ${toolCallId}, reusing cached optionId=${cachedOptionId}`);
           return { outcome: { outcome: 'selected', optionId: cachedOptionId } };
@@ -1868,7 +2152,7 @@ export class AcpBackend implements AgentBackend {
           recentPromptHadChangeTitle: tracksForeground && this.recentPromptHadChangeTitle,
           toolCallCountSincePrompt: tracksForeground ? this.toolCallCountSincePrompt : 0,
         };
-        toolName = this.transport.determineToolName?.(toolName, toolCallId, input, context) ?? toolName;
+        toolName = planReview ? 'ExitPlanMode' : this.transport.determineToolName?.(toolName, toolCallId, input, context) ?? toolName;
 
         if (toolName !== (toolCall?.kind || toolCall?.toolName || extendedParams.kind || 'Unknown tool')) {
           logger.debug(`[AcpBackend] Detected tool name: ${toolName} from toolCallId: ${toolCallId}`);
@@ -1880,16 +2164,20 @@ export class AcpBackend implements AgentBackend {
         // the correct renderer in the UI.
         if (tracksForeground) {
           const existingToolCall = this.toolCalls.get(toolCallId);
-          const seededToolName = existingToolCall
+          const seededToolName = !planReview && existingToolCall
             && !shouldReplaceCachedPermissionToolName(existingToolCall.toolName, toolName)
             ? existingToolCall.toolName
             : toolName;
+          // The agent may attach its auto-review verdict to the request itself (params `_meta`).
+          const requestMeta = asRecord((params as { _meta?: unknown })._meta);
+          const autoReview = requestMeta ? this.transport.readToolCallAutoReview?.(requestMeta) ?? null : null;
           this.toolCalls.observe({
             toolCallId,
             kind: seededToolName,
             status: 'pending',
             ...(typeof toolCall?.title === 'string' ? { title: toolCall.title } : {}),
             ...(Object.keys(input).length > 0 ? { rawInput: input } : {}),
+            ...(autoReview ? { autoReview } : {}),
           });
           markToolCallWaitingForPermission(toolCallId, this.createHandlerContext());
           this.captureProviderToolContext(toolCallId);
@@ -1913,7 +2201,7 @@ export class AcpBackend implements AgentBackend {
           paramsKeys: Object.keys(params),
         }, null, 2));
 
-        const immediateDecision = this.options.permissionHandler?.getImmediateDecision?.(
+        const immediateDecision = planReview ? null : this.options.permissionHandler?.getImmediateDecision?.(
           toolCallId,
           toolName,
           input,
@@ -1944,6 +2232,8 @@ export class AcpBackend implements AgentBackend {
 
         // Use permission handler if provided, otherwise auto-approve
         if (this.options.permissionHandler) {
+          const unanswered = { withdrawn: false };
+          if (tracksForeground) this.unansweredProviderPermissions.set(toolCallId, unanswered);
           try {
             const result = await this.options.permissionHandler.handleToolCall(
               toolCallId,
@@ -1952,18 +2242,25 @@ export class AcpBackend implements AgentBackend {
               permissionContext,
             );
 
+            if (unanswered.withdrawn) return { outcome: { outcome: 'cancelled' } };
             if (!isCurrentPermissionRequest()) return withdrawPermissionRequest();
             const isApproved = result.decision === 'approved'
               || result.decision === 'approved_for_session'
               || result.decision === 'approved_execpolicy_amendment';
 
             const resolvedDecision = String(result.decision);
-            const overrideOptionId = this.transport.pickPermissionOptionId?.(
-              options,
-              resolvedDecision,
-              { toolCallId, toolName, input },
-            );
             const outcome = (() => {
+              if (planReview) {
+                const choice = planReview.choices.find((candidate) => candidate.id === result.optionId && candidate.approved === isApproved);
+                return choice && result.decision !== 'abort'
+                  ? { outcome: 'selected' as const, optionId: choice.id }
+                  : { outcome: 'cancelled' as const };
+              }
+              const overrideOptionId = this.transport.pickPermissionOptionId?.(
+                options,
+                resolvedDecision,
+                { toolCallId, toolName, input },
+              );
               if (overrideOptionId === null) return { outcome: 'cancelled' as const };
               if (typeof overrideOptionId === 'string' && overrideOptionId.trim().length > 0) {
                 if (options.some((opt) => opt.optionId === overrideOptionId)) {
@@ -1977,7 +2274,7 @@ export class AcpBackend implements AgentBackend {
               }
               return pickPermissionOutcome(options, resolvedDecision);
             })();
-            if (tracksForeground && outcome.outcome === 'selected') {
+            if (tracksForeground && !planReview && outcome.outcome === 'selected') {
               this.lastSelectedPermissionOptionIdByToolCallId.set(toolCallId, outcome.optionId);
             } else if (tracksForeground) {
               this.lastSelectedPermissionOptionIdByToolCallId.delete(toolCallId);
@@ -1986,13 +2283,13 @@ export class AcpBackend implements AgentBackend {
             await this.respondToPermission(permissionId, isApproved);
             if (!isCurrentPermissionRequest()) return withdrawPermissionRequest();
 
-            if (result.decision === 'denied' || result.decision === 'abort') {
+            if (!planReview && (result.decision === 'denied' || result.decision === 'abort')) {
               // When the user declines a permission prompt, abort the in-flight prompt turn so the
               // agent doesn't continue and retry tool calls. This matches our non-ACP behavior.
               //
               // Important: still return the actual permission outcome (e.g. "deny") so ACP agents
               // can distinguish an explicit rejection from a transport cancellation.
-              if (tracksForeground) {
+              if (tracksForeground && ownsCurrentTurn()) {
                 void this.cancel(requestSessionId).catch((error: unknown) => {
                   this.emit({ type: 'status', status: 'error', detail: error instanceof Error ? error.message : 'ACP cancellation failed', error });
                 });
@@ -2001,13 +2298,14 @@ export class AcpBackend implements AgentBackend {
               return { outcome };
             }
 
-            if (tracksForeground && isApproved) {
+            if (tracksForeground && (planReview ? outcome.outcome === 'selected' : isApproved)) {
               markToolCallRunningAfterPermission(toolCallId, this.createHandlerContext());
             } else if (tracksForeground) {
               this.clearTrackedToolCall(toolCallId, `permission decision=${result.decision}`);
             }
             return { outcome };
           } catch (error) {
+            if (unanswered.withdrawn) return { outcome: { outcome: 'cancelled' } };
             if (!isCurrentPermissionRequest()) return withdrawPermissionRequest();
             logger.warn('[AcpBackend] Permission handler failed', {
               errorType: error instanceof Error ? 'Error' : typeof error,
@@ -2015,6 +2313,8 @@ export class AcpBackend implements AgentBackend {
             if (tracksForeground) this.clearTrackedToolCall(toolCallId, 'permission handler error');
             // Fallback to deny on error
             return { outcome: { outcome: 'cancelled' } };
+          } finally {
+            if (this.unansweredProviderPermissions.get(toolCallId) === unanswered) this.unansweredProviderPermissions.delete(toolCallId);
           }
         }
 
@@ -2031,11 +2331,18 @@ export class AcpBackend implements AgentBackend {
       },
     };
 
+    const clientHandlers: AcpClientConnectionHandlers = {
+      ...providerClientHandlers,
+      requestPermission: (params: RequestPermissionRequest): Promise<RequestPermissionResponse> => (
+        this.awaitProviderInputAnswer(async () => await providerClientHandlers.requestPermission(params))
+      ),
+    };
+
     if (isAcpFsEnabled()) {
       const clientFs = createAcpClientFsMethods({
         cwd: this.options.cwd,
         permissionHandler: this.options.permissionHandler,
-        getPermissionContext: () => this.activePermissionContext,
+        getPermissionContext: () => this.getLivePermissionContext(),
         captureRequestGuard: sessionId => this.captureClientFsRequestOwnership(sessionId),
       });
       Object.assign(clientHandlers, {
@@ -2053,12 +2360,18 @@ export class AcpBackend implements AgentBackend {
         },
       } satisfies Pick<AcpClientConnectionHandlers, 'readTextFile' | 'writeTextFile'>);
     }
+    const questionHandler = this.options.formElicitation === true ? this.options.permissionHandler ?? null : null;
+    const formElicitationHandler: Pick<AcpPermissionHandler, 'handleToolCall'> | null = questionHandler && {
+      handleToolCall: (...args) => this.awaitProviderInputAnswer(() => questionHandler.handleToolCall(...args)),
+    };
     this.connection = await createAcpClientConnection({
       name: 'happier-cli',
       transport: stream,
       isAuthenticationSetupFailure: this.options.isAuthenticationSetupFailure,
       handlers: clientHandlers,
-      extensions: this.options.extensionHandlers,
+      extensions: formElicitationHandler
+        ? [...(this.options.extensionHandlers ?? []), buildAcpFormElicitationRegistration(formElicitationHandler)]
+        : this.options.extensionHandlers,
       createExtensionContext: (method, sdkSignal, sessionId) => (
         this.createExtensionHandlerContext(method, sdkSignal, sessionId)
       ),
@@ -2071,6 +2384,7 @@ export class AcpBackend implements AgentBackend {
       planUpdates: this.planStatePublisher !== null,
       initializeMeta: this.options.initializeMeta,
       initializeClientCapabilitiesMeta: this.options.initializeClientCapabilitiesMeta,
+      formElicitation: formElicitationHandler !== null,
     });
 
     // Some ACP agents (notably Gemini CLI) can swallow early stdin before their ACP
@@ -2122,11 +2436,15 @@ export class AcpBackend implements AgentBackend {
 
     logger.debug(`[AcpBackend] Initialize completed`);
     const initResponseRecord = asRecord(initResponse);
+    const agentInfo = asRecord(initResponseRecord?.agentInfo);
+    this.negotiatedAgentVersion = agentInfo ? getString(agentInfo, 'version') ?? undefined : undefined;
+    this.admitInitializedAgent?.({ version: this.negotiatedAgentVersion ?? null });
     const agentCapabilities = asRecord(initResponseRecord?.agentCapabilities);
     const negotiatedSessionLoadSupport = agentCapabilities?.loadSession === true;
     const negotiatedSessionCapabilities = readAcpNegotiatedSessionCapabilities(agentCapabilities);
     this.negotiatedSessionCapabilities = negotiatedSessionCapabilities;
     this.negotiatedSessionLoadSupport = negotiatedSessionLoadSupport;
+    this.negotiatedMcpCapabilities = normalizeAcpMcpCapabilities(agentCapabilities?.mcpCapabilities);
 
     if (this.options.authentication) {
       const advertisedMethodIds = new Set<string>();
@@ -2259,10 +2577,7 @@ export class AcpBackend implements AgentBackend {
       this.acpSessionId = sessionId;
       logger.debug(`[AcpBackend] Session created: ${sessionId}`);
 
-      await this.applyInitialSessionMode(sessionResponse);
-      this.seedSessionModesFromSessionResponse(sessionResponse);
-      this.seedSessionModelsFromSessionResponse(sessionResponse);
-      this.seedSessionConfigOptionsFromSessionResponse(sessionResponse);
+      await this.initializeSessionControls(sessionResponse);
 
       await this.startProviderTurnSource();
       this.emitIdleStatus();
@@ -2316,11 +2631,18 @@ export class AcpBackend implements AgentBackend {
     this.toolCalls.reset();
 
     try {
-      const { initTimeout, negotiatedSessionLoadSupport } = await this.createConnectionAndInitialize({ operationId: randomUUID() });
+      const { initTimeout, negotiatedSessionLoadSupport } = await this.createConnectionAndInitialize({
+        operationId: randomUUID(),
+        loadSessionId: normalized,
+      });
       if (this.options.declaredSessionLoadSupport === true && !negotiatedSessionLoadSupport) {
         throw new Error(
           `Configured ACP backend '${this.options.agentName}' advertises session/load in its catalog but did not negotiate loadSession during ACP initialize.`,
         );
+      }
+
+      if (this.requireListedSessionOnLoad) {
+        await this.assertSessionIsListed(normalized, initTimeout);
       }
 
       const loadSessionRequest: LoadSessionRequest = {
@@ -2332,7 +2654,7 @@ export class AcpBackend implements AgentBackend {
       logger.debug(`[AcpBackend] Loading session: ${normalized}`);
 
       const sessionResponse = await this.requestSessionWithMcpRecovery(loadSessionRequest, (request, maxAttempts) => withRetry(
-        () => this.loadSessionOnCurrentConnection(request, initTimeout),
+        () => this.reopenSessionOnCurrentConnection(request, initTimeout),
         {
           operationName: 'LoadSession',
           maxAttempts,
@@ -2345,15 +2667,13 @@ export class AcpBackend implements AgentBackend {
       this.acpSessionId = normalized;
       logger.debug(`[AcpBackend] Session loaded: ${normalized}`);
 
-      await this.applyInitialSessionMode(sessionResponse);
-      this.seedSessionModesFromSessionResponse(sessionResponse);
-      this.seedSessionModelsFromSessionResponse(sessionResponse);
-      this.seedSessionConfigOptionsFromSessionResponse(sessionResponse);
+      await this.initializeSessionControls(sessionResponse);
 
       await this.startProviderTurnSource();
       this.emitIdleStatus();
       return { sessionId: normalized };
     } catch (error) {
+      if (isAcpRequestError(error) && error.code === ACP_RESOURCE_NOT_FOUND_ERROR_CODE) markAgentNativeSessionMissing(error);
       logger.debug(
         '[AcpBackend] Error loading session:',
         createAcpRequestFailureLogRecord({ operation: 'LoadSession', error }),
@@ -2369,14 +2689,51 @@ export class AcpBackend implements AgentBackend {
     }
   }
 
-  /** Reuse the provider's startup deadline for both initial load and post-cancellation reload. */
-  private async loadSessionOnCurrentConnection(request: LoadSessionRequest, timeoutMs: number) {
+  private async assertSessionIsListed(sessionId: string, timeoutMs: number): Promise<void> {
+    const connection = this.connection;
+    const scan = async () => {
+      let cursor: string | null = null;
+      const visitedCursors = new Set<string>();
+      for (;;) {
+        // Do not reopen a connection if the startup deadline or disposal closed this one.
+        if (!connection || connection !== this.connection) throw new Error('ACP connection closed while finding the session');
+        const page = await this.listSessions({ cursor });
+        if (page.sessions.some((entry) => entry.sessionId === sessionId)) return;
+        cursor = page.nextCursor;
+        if (!cursor) break;
+        if (visitedCursors.has(cursor)) throw new Error('ACP session/list returned a repeated cursor');
+        visitedCursors.add(cursor);
+      }
+      throw markAgentNativeSessionMissing(new Error(`Could not find the requested session in the ${this.options.agentName} runtime`));
+    };
+    let timeoutHandle: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        scan(),
+        new Promise<never>((_, reject) => {
+          timeoutHandle = setTimeout(() => reject(this.createStartupTimeoutError('Find existing session', timeoutMs)), timeoutMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timeoutHandle);
+    }
+  }
+
+  /**
+   * Reopen an existing native session on the current connection, within the provider's startup
+   * deadline (initial open and post-cancellation reopen). Happier keeps its own transcript, so a
+   * provider that opts in (`preferSessionResume`) reopens with `session/resume` (no history replay)
+   * when the agent advertises it; `session/load` is used otherwise and whenever a caller is capturing
+   * the replayed history.
+   */
+  private async reopenSessionOnCurrentConnection(request: LoadSessionRequest, timeoutMs: number) {
     const connection = this.connection;
     if (!connection) throw new Error('ACP session/load requires an initialized provider connection');
+    const resume = this.preferSessionResume && this.negotiatedSessionCapabilities.resume && !this.historyReplayRequested;
     let timeoutHandle: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
-        connection.peer.loadSession(request),
+        resume ? connection.peer.resumeSession(request) : connection.peer.loadSession(request),
         new Promise<never>((_, reject) => {
           timeoutHandle = setTimeout(() => reject(this.createStartupTimeoutError('Load session', timeoutMs)), timeoutMs);
         }),
@@ -2386,22 +2743,33 @@ export class AcpBackend implements AgentBackend {
     }
   }
 
-  async loadSessionWithReplayCapture(sessionId: SessionId): Promise<StartSessionResult & { replay: AcpReplayEvent[] }> {
+  /**
+   * Open an existing session while capturing and suppressing whatever history the agent replays.
+   * `historyRequired: false` lets a provider that prefers `session/resume` skip the replay entirely.
+   */
+  async loadSessionWithReplayCapture(
+    sessionId: SessionId,
+    options?: Readonly<{ historyRequired?: boolean }>,
+  ): Promise<StartSessionResult & { replay: AcpReplayEvent[] }> {
     this.replayCapture = new AcpReplayCapture();
+    this.historyReplayRequested = options?.historyRequired !== false;
     try {
       const result = await this.loadSession(sessionId);
       const replay = this.replayCapture.finalize();
       return { ...result, replay };
     } finally {
       this.replayCapture = null;
+      this.historyReplayRequested = false;
     }
   }
 
   /**
-   * Fork an existing session using ACP session/fork (UNSTABLE).
+   * Fork an existing session using ACP `session/fork`.
    *
-   * This is only available when the agent advertises session.fork; callers should
-   * treat failures as "not supported" and fall back to other mechanisms.
+   * The live handshake is the authority: an agent that did not advertise `sessionCapabilities.fork`
+   * (for example a release older than the one that added it) fails with
+   * `AcpSessionCapabilityNotNegotiatedError` before anything is dispatched, so callers may still
+   * choose another fork route without having mutated provider state.
    */
   async forkSession(params: Readonly<{ sessionId: SessionId; cwd?: string }>): Promise<StartSessionResult> {
     if (this.disposed) {
@@ -2423,6 +2791,9 @@ export class AcpBackend implements AgentBackend {
       if (!connection) {
         throw new Error(`${this.transport.agentName} does not support ACP session/fork`);
       }
+      if (!this.negotiatedSessionCapabilities.fork) {
+        throw new AcpSessionCapabilityNotNegotiatedError(this.transport.agentName, 'session/fork');
+      }
 
       const request: ForkSessionRequest = {
         sessionId: normalized,
@@ -2442,10 +2813,7 @@ export class AcpBackend implements AgentBackend {
       }
 
       this.acpSessionId = forkedSessionId;
-      await this.applyInitialSessionMode(response);
-      this.seedSessionModesFromSessionResponse(response);
-      this.seedSessionModelsFromSessionResponse(response);
-      this.seedSessionConfigOptionsFromSessionResponse(response);
+      await this.initializeSessionControls(response);
       await this.startProviderTurnSource();
       this.emitIdleStatus();
 
@@ -2494,6 +2862,19 @@ export class AcpBackend implements AgentBackend {
 
     const response = await this.connection!.peer.listSessions(request);
     const listed = Array.isArray(response?.sessions) ? response.sessions : [];
+    // `cwd` is a filter the agent may ignore (agy 1.5.25 answers every session of every folder), so
+    // a session that reports another folder is dropped here. One without a folder is kept. Folders are
+    // compared resolved (symlinks, home, separators, Windows case), so one folder named two ways stays.
+    const requestedFolder = cwd ? await resolvePathForComparison(cwd) : null;
+    const resolvedFolders = new Map<string, Promise<string | null>>();
+    const isRequestedFolder = async (folder: string): Promise<boolean> => {
+      let resolved = resolvedFolders.get(folder);
+      if (!resolved) {
+        resolved = resolvePathForComparison(folder);
+        resolvedFolders.set(folder, resolved);
+      }
+      return await resolved === requestedFolder;
+    };
     const sessions: AcpListedSession[] = [];
     for (const entry of listed) {
       const record = asRecord(entry);
@@ -2502,6 +2883,7 @@ export class AcpBackend implements AgentBackend {
       if (!sessionId) continue;
       const title = typeof record?.title === 'string' && record.title.trim().length > 0 ? record.title : null;
       const listedCwd = typeof record?.cwd === 'string' && record.cwd.trim().length > 0 ? record.cwd : null;
+      if (requestedFolder && listedCwd && !await isRequestedFolder(listedCwd)) continue;
       sessions.push({
         sessionId,
         cwd: listedCwd,
@@ -2572,7 +2954,11 @@ export class AcpBackend implements AgentBackend {
   }
 
   /** Normalize updates through the shared publishers, admitting journal output only for its captured provider generation. */
-  private async handleSessionUpdate(params: SessionNotification, providerGeneration?: number): Promise<void> {
+  private async handleSessionUpdate(
+    params: SessionNotification,
+    providerGeneration?: number,
+    options?: Readonly<{ releasedByProvider?: boolean }>,
+  ): Promise<void> {
     const raw = asRecord(params) ?? {};
     const updateCandidates: unknown[] = [];
 
@@ -2622,14 +3008,19 @@ export class AcpBackend implements AgentBackend {
       return;
     }
 
+    const unclaimedUpdateCandidates = providerGeneration === undefined && !options?.releasedByProvider
+      ? this.withholdProviderClaimedUpdates(raw.sessionId, updateCandidates)
+      : updateCandidates;
+    if (unclaimedUpdateCandidates.length === 0) return;
+
     if (
-      updateCandidates.some((candidate) => typeof asRecord(candidate)?.sessionUpdate === 'string')
+      unclaimedUpdateCandidates.some((candidate) => typeof asRecord(candidate)?.sessionUpdate === 'string')
     ) {
       this.observeProviderTurnEvent(raw.sessionId);
     }
 
     if (this.replayCapture) {
-      for (const update of updateCandidates) {
+      for (const update of unclaimedUpdateCandidates) {
         try {
           this.replayCapture.handleUpdate(update as SessionUpdate);
         } catch (error) {
@@ -2641,12 +3032,16 @@ export class AcpBackend implements AgentBackend {
     const ownsProviderTurn = providerGeneration !== undefined
       && this.providerTurn?.generation === providerGeneration && providerGeneration === this.turnGeneration
       && !this.isCurrentTurnGenerationClosed() && raw.sessionId === this.acpSessionId;
-    const processableUpdateCandidates = ownsProviderTurn ? updateCandidates : this.filterPromptTurnUpdatesByDispatch(updateCandidates);
+    const processableUpdateCandidates = ownsProviderTurn
+      ? unclaimedUpdateCandidates
+      : this.filterPromptTurnUpdatesByDispatch(unclaimedUpdateCandidates);
 
     if (processableUpdateCandidates.length === 0) {
       logger.debug('[AcpBackend] Dropping prompt-turn session/update outside an active dispatched generation');
       return;
     }
+    // The provider moved on after the answer or rejection that held steering.
+    this.inFlightSteerHeldTurnGeneration = null;
 
     if (this.waitingForResponse) {
       this.sawSessionUpdateSincePrompt = true;
@@ -2792,6 +3187,10 @@ export class AcpBackend implements AgentBackend {
       if (sessionUpdateType === 'current_mode_update') {
         if (this.options.sessionModesEnabled === false) return;
         const modeId = readCurrentModeId(update);
+        if (this.options.isSessionModeAllowed) {
+          if (modeId) this.publishRestrictedSessionMode(modeId, true);
+          return;
+        }
         if (modeId && this.sessionModeState) {
           this.sessionModeState = {
             ...this.sessionModeState,
@@ -2812,21 +3211,15 @@ export class AcpBackend implements AgentBackend {
           typeof (update as any).currentModelId === 'string'
             ? (update as any).currentModelId
             : (typeof (update as any).currentModel === 'string' ? (update as any).currentModel : null);
-        if (modelId && this.sessionModelState) {
-          this.sessionModelState = {
-            ...this.sessionModelState,
-            currentModelId: this.options.sessionModelAdapter?.projectModelId?.({
-              modelId,
-              modelState: this.sessionModelState,
-            }) ?? modelId,
-          };
-        }
         const projectedModelId = modelId
           ? this.options.sessionModelAdapter?.projectModelId?.({
               modelId,
               modelState: this.sessionModelState,
             }) ?? modelId
           : '';
+        if (projectedModelId && this.sessionModelState) {
+          this.sessionModelState = { ...this.sessionModelState, currentModelId: projectedModelId };
+        }
         this.emit({ type: 'event', name: 'current_model_update', payload: { currentModelId: projectedModelId } });
         return;
       }
@@ -2834,6 +3227,10 @@ export class AcpBackend implements AgentBackend {
       if (sessionUpdateType === 'config_option_update') {
         const configOptionsCandidate = (update as any).configOptions;
         const configOptionsRaw = Array.isArray(configOptionsCandidate) ? configOptionsCandidate : null;
+        if (configOptionsRaw && this.options.isSessionModeAllowed) {
+          const currentMode = normalizeSessionConfigOptions(configOptionsRaw).find(isAcpModeConfigOptionLike)?.currentValue;
+          if (typeof currentMode === 'string') this.publishRestrictedSessionMode(currentMode, true);
+        }
         if (!configOptionsRaw || !this.reconcileSessionConfigOptions(configOptionsRaw)) return;
         this.emit({
           type: 'event',
@@ -2855,36 +3252,30 @@ export class AcpBackend implements AgentBackend {
       if (sessionUpdateType === 'usage_update') {
         // Explicit keys identify independent usage snapshots; unkeyed providers retain their session snapshot.
         const usageKey = readNonBlankOpaqueIdentifier(update.key) ?? 'acp-usage-update';
-        const usedRaw = (update as any).used;
-        const sizeRaw = (update as any).size;
-        const usageCost = readAcpUsageCost(update as Record<string, unknown>);
-        const used = readNonNegativeFiniteNumber(usedRaw);
-        const size = readNonNegativeFiniteNumber(sizeRaw);
+        const used = readNonNegativeFiniteNumber((update as any).used);
+        const size = readNonNegativeFiniteNumber((update as any).size);
+        let tokens: Record<string, number> | undefined;
         if (used != null || size != null) {
-          const tokens: Record<string, number> = { total: used ?? 0 };
+          tokens = { total: used ?? 0 };
           if (used != null) tokens.used = used;
           if (size != null) tokens.size = size;
+        } else {
+          // Some ACP providers report per-turn usage via usage_update with OpenAI-like fields.
+          // Accept these best-effort and convert them into token-count telemetry.
+          tokens = readAcpUsageTokens(update as Record<string, unknown>);
+        }
+        if (tokens) {
+          const usageCost = readAcpUsageCost(update as Record<string, unknown>);
+          // Read only for a report that is published: a provider may answer from its own records on disk.
+          const usageModelId = this.readProviderExecutedModelId();
           this.emit({
             type: 'token-count',
             key: usageKey,
             tokens,
             source: 'acp-usage-update',
             ...(usageCost ? { cost: usageCost } : {}),
+            ...(usageModelId ? { modelId: usageModelId } : {}),
           });
-        }
-        // Some ACP providers report per-turn usage via usage_update with OpenAI-like fields.
-        // Accept these best-effort and convert them into token-count telemetry.
-        if (used == null && size == null) {
-          const tokens = readAcpUsageTokens(update as Record<string, unknown>);
-          if (tokens) {
-            this.emit({
-              type: 'token-count',
-              key: usageKey,
-              tokens,
-              source: 'acp-usage-update',
-              ...(usageCost ? { cost: usageCost } : {}),
-            });
-          }
         }
         return;
       }
@@ -2957,34 +3348,27 @@ export class AcpBackend implements AgentBackend {
     }
   }
 
-  /** Require the declared native safety mode even when mode UI is disabled, and reject providers that do not advertise it. */
-  private async applyInitialSessionMode(sessionResponse: unknown): Promise<void> {
-    const requiredModeId = this.options.initialSessionModeId;
-    if (requiredModeId === undefined) return;
-    const modeId = readNonBlankSessionControlIdentifier(requiredModeId);
-    const modes = asRecord(asRecord(sessionResponse)?.modes);
-    const availableModes = Array.isArray(modes?.availableModes) ? modes.availableModes : [];
-    if (!modeId || !availableModes.some((mode) => asRecord(mode)?.id === modeId)) {
-      throw new Error('The provider-required initial session mode was not advertised');
-    }
-    // Display controls may be disabled while the transport still requires a safe native mode.
-    await applyAcpSessionControl(() => this.connection!.peer.setSessionMode({
-      sessionId: this.acpSessionId!,
-      modeId,
-    }));
+  private async initializeSessionControls(sessionResponse: unknown): Promise<void> {
+    await this.initializeSessionMode(sessionResponse);
+    this.seedSessionModelsFromSessionResponse(sessionResponse);
+    this.seedSessionConfigOptionsFromSessionResponse(sessionResponse);
   }
 
-  private seedSessionModesFromSessionResponse(sessionResponse: unknown): void {
-    if (this.options.sessionModesEnabled === false) return;
-    const response = asRecord(sessionResponse);
-    if (!response) return;
-    const modesRaw = asRecord(response.modes);
-    if (!modesRaw) return;
+  private publishRestrictedSessionMode(modeId: string, observedFromProvider = false): void {
+    const state = this.sessionModeState;
+    if (!state?.availableModes.some((mode) => mode.id === modeId) || state.currentModeId === modeId) return;
+    this.sessionModeState = { ...state, currentModeId: modeId };
+    const isWorkflow = this.options.isWorkflowSessionMode;
+    const completedWorkflow = observedFromProvider && isWorkflow?.(state.currentModeId) && !isWorkflow(modeId);
+    this.emit({ type: 'event', name: 'current_mode_update', payload: {
+      currentModeId: modeId,
+      ...(completedWorkflow ? { completedModeId: state.currentModeId } : {}),
+    } });
+  }
 
-    const currentModeId = getString(modesRaw, 'currentModeId');
-    const availableModesRaw = Array.isArray(modesRaw.availableModes) ? modesRaw.availableModes : null;
-    if (!currentModeId || !availableModesRaw) return;
-
+  private async initializeSessionMode(sessionResponse: unknown): Promise<void> {
+    const modesRaw = asRecord(asRecord(sessionResponse)?.modes) ?? {};
+    const availableModesRaw = Array.isArray(modesRaw.availableModes) ? modesRaw.availableModes : [];
     const availableModes: SessionMode[] = availableModesRaw
       .map((mode) => asRecord(mode))
       .filter((mode): mode is Record<string, unknown> => Boolean(mode))
@@ -2995,9 +3379,26 @@ export class AcpBackend implements AgentBackend {
         const description = getString(mode, 'description');
         return { id, name, ...(description ? { description } : {}) };
       })
-      .filter((mode): mode is SessionMode => Boolean(mode));
+      .filter((mode): mode is SessionMode => mode !== null
+        && (this.options.isSessionModeAllowed?.(mode.id, this.negotiatedAgentVersion) ?? true));
 
-    if (availableModes.length === 0) return;
+    let currentModeId = getString(modesRaw, 'currentModeId');
+    const requiredModeId = this.options.initialSessionModeId;
+    if (requiredModeId !== undefined) {
+      if (!availableModes.some(({ id }) => id === requiredModeId)) {
+        throw new Error('The provider-required initial session mode was not advertised');
+      }
+      const modeId = this.options.resolveBuildSessionModeId?.(availableModes) ?? requiredModeId;
+      if (!availableModes.some(({ id }) => id === modeId)) {
+        throw new Error('The selected initial session mode was not advertised');
+      }
+      // Explicitly set the admitted approval mode even when the provider reports it on open.
+      await applyAcpSessionControl(() => this.connection!.peer.setSessionMode({ sessionId: this.acpSessionId!, modeId }));
+      currentModeId = modeId;
+    }
+
+    if (this.options.sessionModesEnabled === false || !currentModeId || availableModes.length === 0
+      || (this.options.isSessionModeAllowed && !availableModes.some((mode) => mode.id === currentModeId))) return;
 
     this.sessionModeState = { currentModeId, availableModes };
     this.emit({ type: 'event', name: 'session_modes_state', payload: this.sessionModeState });
@@ -3052,14 +3453,19 @@ export class AcpBackend implements AgentBackend {
 
   private normalizeSupportedSessionConfigOptions(raw: ReadonlyArray<unknown>): SessionConfigOption[] {
     const options = normalizeSessionConfigOptions(raw);
-    return this.options.sessionModesEnabled === false
+    return this.options.sessionModesEnabled === false || this.options.isSessionModeAllowed
       ? options.filter((option) => !isAcpModeConfigOptionLike(option))
       : options;
   }
 
-  private reconcileSessionConfigOptions(raw: ReadonlyArray<unknown>): boolean {
+  private reconcileSessionConfigOptions(raw: ReadonlyArray<unknown>, fromProvider = true): boolean {
     const normalized = this.normalizeSupportedSessionConfigOptions(raw);
-    if (isDeepStrictEqual(this.sessionConfigOptionsState, normalized)) return false;
+    const confirmedFallback = fromProvider && this.sessionConfigOptionsAwaitingReadback;
+    if (isDeepStrictEqual(this.sessionConfigOptionsState, normalized)) {
+      if (confirmedFallback) this.sessionConfigOptionsAwaitingReadback = false;
+      return confirmedFallback;
+    }
+    this.sessionConfigOptionsAwaitingReadback = !fromProvider;
     this.sessionConfigOptionsState = reconcileAcpCatalogRows(this.sessionConfigOptionsState, normalized);
     const modelState = this.options.sessionModelAdapter?.deriveModelStateFromConfigOptions?.({
       configOptions: this.sessionConfigOptionsState,
@@ -3113,7 +3519,8 @@ export class AcpBackend implements AgentBackend {
     if (!normalizedConfigId) {
       throw new Error('Config ID is required');
     }
-    if (this.options.sessionModesEnabled === false
+    if ((this.options.sessionModesEnabled === false || this.options.isSessionModeAllowed)
+      && !(this.options.isSessionModeAllowed && normalizedConfigId === 'mode')
       && !this.sessionConfigOptionsState?.some((option) => option.id === normalizedConfigId)) {
       throw SessionControlApplyError.definitive(new Error('Config option is unavailable or disabled by provider policy'));
     }
@@ -3121,6 +3528,11 @@ export class AcpBackend implements AgentBackend {
     const normalizedValueId = normalizeConfigOptionValueId(valueId);
     if (normalizedValueId === null) {
       throw new Error('Config value is required');
+    }
+    if (this.options.isSessionModeAllowed && normalizedConfigId === 'mode') {
+      if (typeof normalizedValueId !== 'string') throw new Error('Mode ID is required');
+      await this.setSessionMode(normalizedSessionId, normalizedValueId);
+      return;
     }
 
     let modelUpdate: ReturnType<NonNullable<AcpSessionModelAdapter['resolveConfigOptionModelUpdate']>>;
@@ -3151,7 +3563,11 @@ export class AcpBackend implements AgentBackend {
         };
         if (isDeepStrictEqual(this.sessionModelState, next)) return;
         this.sessionModelState = next;
-        this.emit({ type: 'event', name: 'session_models_state', payload: this.sessionModelState });
+        this.emit({
+          type: 'event',
+          name: 'session_models_state',
+          payload: { ...this.sessionModelState, modelEvidence: 'options_ack' },
+        });
       }
       return;
     }
@@ -3178,11 +3594,14 @@ export class AcpBackend implements AgentBackend {
         ? { ...option, currentValue: normalizedValueId }
         : option
     );
-    if (!next || !this.reconcileSessionConfigOptions(next)) return;
+    if (!next || !this.reconcileSessionConfigOptions(next, configOptionsRaw !== null)) return;
     this.emit({
       type: 'event',
       name: 'config_options_update',
-      payload: { configOptions: this.sessionConfigOptionsState },
+      payload: {
+        configOptions: this.sessionConfigOptionsState,
+        ...(configOptionsRaw === null ? { modelEvidence: 'request_ack', acknowledgedConfigId: normalizedConfigId } : {}),
+      },
     });
   }
 
@@ -3204,6 +3623,22 @@ export class AcpBackend implements AgentBackend {
   private responseCompletionTimeout: NodeJS.Timeout | null = null;
   private responseCompletionTimeoutRejecter: (() => void) | null = null;
   private pendingPromptResponseTurnGeneration: number | null = null;
+  /**
+   * Steering prompts sent with session/prompt that have not answered yet, for one turn generation.
+   * Agents that steer by superseding (agy acp) answer the earlier prompt with a stop reason as soon
+   * as the steer arrives and keep working; the turn ends when the newest outstanding prompt answers.
+   * That earlier stop reason is also the provider's acknowledgement of the oldest written,
+   * unacknowledged steer, so its input is accepted before its own response ends the combined turn.
+   */
+  private outstandingSteerPrompts: Readonly<{ generation: number; steers: OutstandingAcpSteerPrompt[] }> | null = null;
+  /** Provider permission/question requests Happier has not answered yet. */
+  private unansweredProviderInputRequestCount = 0;
+  /**
+   * Turn generation whose steering waits for the provider's next session update: after Happier answers
+   * a provider permission/question, or after the provider rejected a steer, the running prompt may
+   * still be blocked on that answer and agents such as agy refuse a steer prompt meanwhile.
+   */
+  private inFlightSteerHeldTurnGeneration: number | null = null;
   private idleStatusDeferredUntilPromptResponse = false;
 
   private observeAcpTransportMessageWritten(message: unknown): void {
@@ -3265,7 +3700,7 @@ export class AcpBackend implements AgentBackend {
   private clearActiveToolCallStateForTerminalTurn(reason: string): void {
     const activeToolCallCount = this.toolCalls.activeSize;
     if (activeToolCallCount === 0) return;
-    this.toolCalls.abandonAll();
+    this.toolCalls.abandonTurn();
 
     logger.debug(
       `[AcpBackend] Abandoned ${activeToolCallCount} unresolved tool call(s) after ${reason}`,
@@ -3296,16 +3731,18 @@ export class AcpBackend implements AgentBackend {
     this.dispatchedPromptTurnGeneration = null;
     this.pendingPromptResponseTurnGeneration = null;
     this.idleStatusDeferredUntilPromptResponse = false;
-    this.abortPendingPermissionsForCurrentTurn(this.resolvePermissionFlushReasonForOutcome(outcome));
+    // The provider source first keeps the work that outlives this turn, with the permission requests it still waits on.
+    this.providerSource?.onTurnFinished?.(outcome);
+    this.abortPendingPermissionsForCurrentTurn(
+      this.resolvePermissionFlushReasonForOutcome(outcome), { keepRetainedPastTurn: outcome.kind === 'completed' },
+    );
     this.clearActiveToolCallStateForTerminalTurn(this.resolvePermissionFlushReasonForOutcome(outcome));
     this.plans.finalizeTurn(resolveAcpPlanTurnId(this.turnGeneration));
     this.closeCurrentTurnGeneration();
     this.waitingForResponse = false;
     this.providerTurn = null;
 
-    if (outcome.kind !== 'timed_out') {
-      this.emit({ type: 'status', status: 'idle', turnFinished: true });
-    }
+    this.emit({ type: 'status', status: 'idle', turnFinished: true });
 
     if (this.idleResolver) {
       const resolve = this.idleResolver;
@@ -3314,7 +3751,18 @@ export class AcpBackend implements AgentBackend {
       this.pendingTurnOutcome = null;
       resolve(outcome);
     }
-    if (this.providerSource) void this.catchUpProviderTurns().catch((error: unknown) => {
+    this.retryProviderTurnAdmission();
+  }
+
+  /** Let the provider source admit continuations it was refused while another turn or prompt RPC owned the session. */
+  private retryProviderTurnAdmission(): void {
+    if (!this.providerSource) return;
+    const lifetime = this.providerSourceLifetime;
+    void this.catchUpProviderTurns().catch((error: unknown) => {
+      if (lifetime?.signal.aborted && error instanceof Error && error.name === 'AbortError') {
+        logger.warnFile('[AcpBackend] Provider observation stopped with its source', error);
+        return;
+      }
       this.emit({ type: 'status', status: 'error', detail: error instanceof Error ? error.message : 'Provider observation failed', error });
     });
   }
@@ -3333,6 +3781,11 @@ export class AcpBackend implements AgentBackend {
     }
     emitPromptUsage(promptResponse);
     const stopReason = readPromptStopReason(promptResponse);
+    if (stopReason && this.countOutstandingSteerPrompts(turnGeneration) > 0) {
+      // A newer steering prompt superseded this one; the turn continues until that prompt answers.
+      this.acknowledgeSupersedingSteerPrompt(turnGeneration);
+      return true;
+    }
     if (!stopReason) {
       const shouldReplayDeferredIdle =
         this.idleStatusDeferredUntilPromptResponse &&
@@ -3345,16 +3798,105 @@ export class AcpBackend implements AgentBackend {
       return false;
     }
 
-    this.finalizeTurnOutcome(mapStopReasonToAcpTurnOutcome(stopReason));
+    const outcome = mapStopReasonToAcpTurnOutcome(stopReason);
+    if (this.failedTurnContinuation && outcome.kind !== 'aborted' && !this.providerTurn && !this.options.inFlightSteer) {
+      void this.continueAnsweredTurn(outcome, turnGeneration, this.failedTurnContinuation);
+      return true;
+    }
+    this.finalizeTurnOutcome(outcome);
     return true;
   }
 
-  private abortPendingPermissionsForCurrentTurn(reason: string): void {
+  /** Whether this turn generation still waits on its answer, with nothing else having settled it. */
+  private isTurnGenerationAwaitingAnswer(turnGeneration: number): boolean {
+    return !this.disposed
+      && turnGeneration === this.turnGeneration
+      && !this.isTurnGenerationClosed(turnGeneration)
+      && this.waitingForResponse;
+  }
+
+  /**
+   * Ask the runtime whether an answered turn continues; send its continuation within the same turn
+   * generation (the in-flight steer path) or settle the turn on the answer it already has. A
+   * continuation the provider refuses settles the turn on that answer, so the failure still surfaces.
+   */
+  private async continueAnsweredTurn(
+    outcome: AcpTurnOutcome,
+    turnGeneration: number,
+    decide: AcpFailedTurnContinuationDecider,
+  ): Promise<void> {
+    let prompt: string | null = null;
+    try {
+      prompt = await decide({ outcome });
+    } catch (error) {
+      logger.warn('[AcpBackend] Failed-turn continuation decision failed; settling the turn', error);
+    }
+    if (!this.isTurnGenerationAwaitingAnswer(turnGeneration)) return;
+    if (!prompt || !this.acpSessionId) {
+      this.finalizeTurnOutcome(outcome);
+      return;
+    }
+    try {
+      const evidence = await this.sendSteerPromptWithEvidence(this.acpSessionId, prompt);
+      if (evidence.kind === 'effect_may_have_occurred') await evidence.finalResponseEvidence;
+    } catch (error) {
+      // A continuation the provider may have run already failed the response wait on the steer path.
+      // While a user steer is still outstanding, its answer settles the turn instead.
+      if (error instanceof AcpPromptSubmissionPhaseError && error.phase === 'rejected_before_effect'
+        && this.countOutstandingSteerPrompts(turnGeneration) === 0 && this.isTurnGenerationAwaitingAnswer(turnGeneration)) {
+        logger.warn('[AcpBackend] Provider refused the failed-turn continuation; settling the turn', error);
+        this.finalizeTurnOutcome(outcome);
+      }
+    }
+  }
+
+  /** A running prompt waiting on a permission or question answer cannot take a steer; hold steering until it moves on. */
+  private async awaitProviderInputAnswer<T>(answer: () => Promise<T>): Promise<T> {
+    const turnGeneration = this.turnGeneration;
+    this.unansweredProviderInputRequestCount += 1;
+    try {
+      return await answer();
+    } finally {
+      this.unansweredProviderInputRequestCount -= 1;
+      this.inFlightSteerHeldTurnGeneration = turnGeneration;
+    }
+  }
+
+  /** Whether a steer prompt can reach the running turn now, rather than waiting on a provider input request. */
+  isInFlightSteerWindowOpen(): boolean {
+    return this.unansweredProviderInputRequestCount === 0
+      && this.inFlightSteerHeldTurnGeneration !== this.turnGeneration;
+  }
+
+  private countOutstandingSteerPrompts(turnGeneration: number): number {
+    return this.outstandingSteerPrompts?.generation === turnGeneration ? this.outstandingSteerPrompts.steers.length : 0;
+  }
+
+  private addOutstandingSteerPrompt(turnGeneration: number, steer: OutstandingAcpSteerPrompt): void {
+    const current = this.outstandingSteerPrompts?.generation === turnGeneration ? this.outstandingSteerPrompts.steers : [];
+    this.outstandingSteerPrompts = { generation: turnGeneration, steers: [...current, steer] };
+  }
+
+  private removeOutstandingSteerPrompt(turnGeneration: number, steer: OutstandingAcpSteerPrompt): void {
+    if (this.outstandingSteerPrompts?.generation !== turnGeneration) return;
+    const steers = this.outstandingSteerPrompts.steers.filter((candidate) => candidate !== steer);
+    this.outstandingSteerPrompts = steers.length > 0 ? { generation: turnGeneration, steers } : null;
+  }
+
+  private acknowledgeSupersedingSteerPrompt(turnGeneration: number): void {
+    if (this.outstandingSteerPrompts?.generation !== turnGeneration) return;
+    const steer = this.outstandingSteerPrompts.steers.find((candidate) => candidate.written && !candidate.acknowledged);
+    if (!steer) return;
+    steer.acknowledged = true;
+    steer.acknowledge();
+  }
+
+  private abortPendingPermissionsForCurrentTurn(reason: string, options?: AcpPendingPermissionAbortOptions): void {
     if (this.permissionFlushTurnGeneration === this.turnGeneration) return;
     this.permissionFlushTurnGeneration = this.turnGeneration;
     void abortPendingAcpPermissionRequests(this.options.permissionHandler, reason, (error) => {
       logger.debug('[AcpBackend] Failed to abort pending permission requests:', error);
-    });
+    }, options);
   }
 
   private filterPromptTurnUpdatesByDispatch(updateCandidates: unknown[]): unknown[] {
@@ -3484,14 +4026,14 @@ export class AcpBackend implements AgentBackend {
     sessionId: SessionId,
     payload: AgentPromptPayload,
   ): Promise<AcpPromptSubmissionEvidence> {
-    return this.sendPromptWithEvidence(sessionId, payload.text, payload.meta);
+    return this.sendPromptWithEvidence(sessionId, payload.text, { metadata: payload.meta });
   }
 
   /** Reject overlapping prompt, continuation or cancellation ownership before dispatch, then preserve evidence of provider acceptance. */
   async sendPromptWithEvidence(
     sessionId: SessionId,
     prompt: string,
-    metadata?: unknown,
+    options?: AcpPromptSubmissionOptions,
   ): Promise<AcpPromptSubmissionEvidence> {
     if (this.disposed) {
       throw new AcpPromptSubmissionPhaseError(
@@ -3515,6 +4057,19 @@ export class AcpBackend implements AgentBackend {
       );
     }
 
+    if (this.options.beforePrompt) {
+      const acpSessionId = this.acpSessionId;
+      try {
+        await this.options.beforePrompt({
+          modelState: this.sessionModelState,
+          setModel: (modelId) => this.setSessionModel(acpSessionId, modelId),
+          notify: (message) => this.emit({ type: 'event', name: 'message', payload: { message } }),
+        });
+      } catch (error) {
+        logger.warnFile('[AcpBackend] beforePrompt hook failed; sending the prompt unchanged', error);
+      }
+    }
+
     // Check if prompt contains change_title instruction (via optional callback)
     const promptHasChangeTitle = this.options.hasChangeTitleInstruction?.(prompt) ?? false;
 
@@ -3527,9 +4082,7 @@ export class AcpBackend implements AgentBackend {
     }
 
     this.emit({ type: 'status', status: 'running' });
-    this.beginResponseTurn(this.options.providerTurnSource ? Object.freeze({
-      permissionMode: this.options.getPermissionMode?.() ?? this.options.permissionMode ?? 'default',
-    }) : undefined);
+    this.beginResponseTurn(this.spawnedProviderTurnSource ? this.userTurnPermissionContext() : undefined);
     const turnGeneration = this.turnGeneration;
 
     type PromptErrorDisposition =
@@ -3587,7 +4140,7 @@ export class AcpBackend implements AgentBackend {
         prompt: await buildAcpPromptContentBlocks({
           cwd: this.options.cwd,
           text: prompt,
-          metadata,
+          metadata: options?.metadata,
         }),
         ...(promptCompletionMeta && Object.keys(promptCompletionMeta).length > 0
           ? { _meta: { ...promptCompletionMeta } }
@@ -3631,7 +4184,7 @@ export class AcpBackend implements AgentBackend {
             ? promptResponseRecord.modelId
             : typeof promptResponseRecord.model === 'string'
               ? promptResponseRecord.model
-              : undefined;
+              : this.readProviderExecutedModelId() ?? undefined;
 
         this.emit({
           type: 'token-count',
@@ -3694,6 +4247,7 @@ export class AcpBackend implements AgentBackend {
       void activePromptRpc.settled.then(() => {
         if (this.activePromptRpc === activePromptRpc) {
           this.activePromptRpc = null;
+          this.retryProviderTurnAdmission();
         }
       });
       const finalResponseEvidence: Promise<AcpPromptExactFinalResponseEvidence> = Promise.race([
@@ -3747,12 +4301,12 @@ export class AcpBackend implements AgentBackend {
           if (this.toolCalls.activeSize > 0) return;
           const exitCode = this.process?.exitCode;
           if (typeof exitCode === 'number' && Number.isFinite(exitCode) && exitCode !== 0) {
-            this.failPendingResponseWait(new Error(`Exit code: ${exitCode}`));
+            this.failPendingResponseWait(new ProviderProcessExitError({ exitCode, signal: null }));
             return;
           }
           const signalCode = this.process?.signalCode;
           if (typeof signalCode === 'string' && signalCode.trim().length > 0) {
-            this.failPendingResponseWait(new Error(`Signal: ${signalCode}`));
+            this.failPendingResponseWait(new ProviderProcessExitError({ exitCode: null, signal: signalCode }));
             return;
           }
           this.emitIdleStatus();
@@ -3921,13 +4475,36 @@ export class AcpBackend implements AgentBackend {
     // This method is used for in-flight steering while a primary prompt is already running.
     const transportWriteReceipt = this.createAcpPromptTransportWriteReceipt(this.acpSessionId);
     const transportWriteSentinel = Symbol('acp-steer-transport-write');
-    const promptPromise = connection.peer.prompt(promptRequest);
-    const finalResponseEvidence: Promise<AcpPromptExactFinalResponseEvidence> = promptPromise
+    let acknowledgeSteer!: () => void;
+    const supersedeAcknowledgement = new Promise<AcpPromptFinalResponseEvidence>((resolve) => {
+      acknowledgeSteer = () => resolve({ kind: 'accepted_without_exact_final_response' });
+    });
+    const outstandingSteer: OutstandingAcpSteerPrompt = {
+      written: false,
+      acknowledged: false,
+      acknowledge: () => acknowledgeSteer(),
+    };
+    void transportWriteReceipt.written.then(() => { outstandingSteer.written = true; }, () => undefined);
+    this.addOutstandingSteerPrompt(turnGeneration, outstandingSteer);
+    const promptPromise = connection.peer.prompt(promptRequest)
+      .finally(() => this.removeOutstandingSteerPrompt(turnGeneration, outstandingSteer));
+    const exactResponseEvidence: Promise<AcpPromptExactFinalResponseEvidence> = promptPromise
       .then((response): AcpPromptExactFinalResponseEvidence => {
-        this.handlePromptResponseForTurn(response, turnGeneration, () => {});
+        // An open provider continuation owns its turn's completion; a steer answered while it is
+        // active must not close that generation behind the continuation source.
+        if (this.providerTurn?.generation !== turnGeneration) {
+          this.handlePromptResponseForTurn(response, turnGeneration, () => {});
+        }
         return { kind: 'exact_final_response', response };
       })
       .catch((error: unknown) => {
+        // A JSON-RPC error answering a steer the provider never acknowledged refuses only that steer:
+        // the running prompt keeps its turn, tool calls and permissions, and the input is redelivered.
+        if (isAcpJsonRpcRejection(error) && !outstandingSteer.acknowledged) {
+          logger.debug('[AcpBackend] Provider rejected an in-flight steer; the running turn continues');
+          if (turnGeneration === this.turnGeneration) this.inFlightSteerHeldTurnGeneration = turnGeneration;
+          throw toAcpPromptSubmissionPhaseError('rejected_before_effect', error);
+        }
         if (!this.disposed && this.waitingForResponse) {
           const normalizedError = error instanceof Error ? error : new Error(String(error));
           this.failPendingResponseWait(normalizedError);
@@ -3937,11 +4514,15 @@ export class AcpBackend implements AgentBackend {
       });
     // The compatibility method intentionally returns after transport custody. Keep the exact
     // response evidence safe until an evidence-aware runtime elects to observe it.
+    void exactResponseEvidence.catch(() => {});
+    // A superseding agent acknowledges the steer by answering the turn's earlier prompt; that is
+    // provider acceptance, while the exact response (or its rejection) still owns turn bookkeeping.
+    const finalResponseEvidence = Promise.race([exactResponseEvidence, supersedeAcknowledgement]);
     void finalResponseEvidence.catch(() => {});
     let outcome: AcpPromptExactFinalResponseEvidence | typeof transportWriteSentinel;
     try {
       outcome = await Promise.race([
-        finalResponseEvidence,
+        exactResponseEvidence,
         transportWriteReceipt.written.then(
           (): typeof transportWriteSentinel => transportWriteSentinel,
         ),
@@ -3979,15 +4560,33 @@ export class AcpBackend implements AgentBackend {
     if (!normalizedModeId) {
       throw new Error('Mode ID is required');
     }
+    if (this.options.isSessionModeAllowed) {
+      if (!this.sessionModeState?.availableModes.some((mode) => mode.id === normalizedModeId)) {
+        throw SessionControlApplyError.definitive(new Error('Session mode is unavailable or disabled by provider policy'));
+      }
+      if (this.sessionModeState.currentModeId === normalizedModeId) return;
+    }
 
     const request: SetSessionModeRequest = { sessionId: normalizedSessionId, modeId: normalizedModeId };
     await applyAcpSessionControl(() => this.connection!.peer.setSessionMode(request));
+
+    if (this.options.isSessionModeAllowed) {
+      this.publishRestrictedSessionMode(normalizedModeId);
+      return;
+    }
 
     if (this.sessionModeState) {
       this.sessionModeState = { ...this.sessionModeState, currentModeId: normalizedModeId };
     }
 
     this.emit({ type: 'event', name: 'current_mode_update', payload: { currentModeId: normalizedModeId } });
+  }
+
+  async clearSessionModeOverride(sessionId: SessionId): Promise<void> {
+    const initialModeId = this.options.initialSessionModeId;
+    if (this.options.isSessionModeAllowed && initialModeId && this.sessionModeState) {
+      await this.setSessionMode(sessionId, initialModeId);
+    }
   }
 
   async setSessionModel(
@@ -4043,7 +4642,11 @@ export class AcpBackend implements AgentBackend {
       this.sessionModelState = { ...this.sessionModelState, currentModelId: projectedModelId };
     }
 
-    this.emit({ type: 'event', name: 'current_model_update', payload: { currentModelId: projectedModelId } });
+    this.emit({
+      type: 'event',
+      name: 'current_model_update',
+      payload: { currentModelId: projectedModelId, modelEvidence: 'request_ack' },
+    });
   }
 
   /**
@@ -4154,12 +4757,17 @@ export class AcpBackend implements AgentBackend {
     }
   }
 
-  /** Apply foreground idle heuristics only when no provider continuation owns completion and its prompt response has settled. */
+  /**
+   * Apply foreground idle heuristics only when no provider continuation owns completion and every
+   * session/prompt of the turn (primary and steers) has answered. A superseding agent answers the
+   * primary prompt as soon as a steer arrives, so the steer's own response is the turn's end.
+   */
   private emitIdleStatus(): void {
     if (this.providerTurn) return;
     if (
       this.waitingForResponse &&
-      this.pendingPromptResponseTurnGeneration === this.turnGeneration
+      (this.pendingPromptResponseTurnGeneration === this.turnGeneration
+        || this.countOutstandingSteerPrompts(this.turnGeneration) > 0)
     ) {
       this.idleStatusDeferredUntilPromptResponse = true;
       logger.debug('[AcpBackend] Deferring idle status until prompt response arrives');
@@ -4269,8 +4877,9 @@ export class AcpBackend implements AgentBackend {
    * Stop native work before draining revoked observers. Successor readiness still waits for
    * the plan publication barrier because an in-flight metadata write cannot be undone.
    */
-  private async cancelProviderSession(sessionId: string): Promise<void> {
-    const foregroundCancellation = this.activePromptRpc && this.connection
+  private async cancelProviderSession(sessionId: string, sessionEnding: boolean): Promise<void> {
+    const activePromptRpc = this.activePromptRpc;
+    const foregroundCancellation = activePromptRpc && this.connection
       ? this.connection.peer.cancel({ sessionId })
         .catch((error) => logger.debug('[AcpBackend] Error cancelling foreground before session close:', error))
       : undefined;
@@ -4279,6 +4888,15 @@ export class AcpBackend implements AgentBackend {
     const sourceStopped = this.stopProviderTurnSource();
     this.toolCalls.cancelAll();
     if (!this.connection) { await sourceStopped; return; }
+    if (sessionEnding) {
+      // dispose() closes the native session and kills the process tree next. Reopening it here
+      // replays the whole provider history and re-seeds modes/commands, which only delays Stop.
+      await withGracefulTeardownBound(foregroundCancellation ?? Promise.resolve());
+      await sourceStopped;
+      this.finalizeTurnOutcome({ kind: 'aborted', stopReason: 'cancelled' });
+      this.emit({ type: 'status', status: 'stopped', detail: 'Cancelled by user' });
+      return;
+    }
     if (!this.negotiatedSessionCapabilities.close) {
       await this.cleanupInitializedProcessConnection({ graceMs: 250 });
       await sourceStopped;
@@ -4286,10 +4904,13 @@ export class AcpBackend implements AgentBackend {
     } else {
       try {
         const outcome = await withGracefulTeardownBound(Promise.all([
-          this.connection.peer.closeSession({ sessionId }), foregroundCancellation,
+          this.connection.peer.closeSession({ sessionId }),
+          foregroundCancellation,
+          // Close acknowledges the session, while the old prompt can still hold admission.
+          activePromptRpc?.settled,
         ]));
         if (outcome === 'timed_out') {
-          logger.debug('[AcpBackend] Provider session close exceeded the graceful teardown bound; restarting connection');
+          logger.warnFile('[AcpBackend] Native session close or foreground prompt did not settle; restarting connection');
           await this.cleanupInitializedProcessConnection({ graceMs: 250 });
           await sourceStopped;
           await this.loadSession(sessionId);
@@ -4299,16 +4920,13 @@ export class AcpBackend implements AgentBackend {
         }
         await sourceStopped;
         this.replayCapture = new AcpReplayCapture();
-        const response = await this.loadSessionOnCurrentConnection({
+        const response = await this.reopenSessionOnCurrentConnection({
           sessionId, cwd: this.options.cwd, mcpServers: this.buildAcpMcpServersForSessionRequest(),
         }, this.transport.getInitTimeout());
         this.lastSelectedPermissionOptionIdByToolCallId.clear();
         await this.plans.reset();
         this.toolCalls.reset();
-        await this.applyInitialSessionMode(response);
-        this.seedSessionModesFromSessionResponse(response);
-        this.seedSessionModelsFromSessionResponse(response);
-        this.seedSessionConfigOptionsFromSessionResponse(response);
+        await this.initializeSessionControls(response);
         this.replayCapture = null;
         await this.startProviderTurnSource();
       } catch (error) {
@@ -4322,7 +4940,7 @@ export class AcpBackend implements AgentBackend {
   }
 
   /** Serialize whole-session cancellation for provider continuations; ordinary prompt cancellation retains its existing settlement path. */
-  async cancel(sessionId: SessionId): Promise<void> {
+  async cancel(sessionId: SessionId, options?: AgentCancelOptions): Promise<void> {
     if (this.acpSessionId === sessionId) {
       if (this.providerCancellation) {
         await this.providerCancellation;
@@ -4330,7 +4948,8 @@ export class AcpBackend implements AgentBackend {
       }
       if (this.providerSource) {
         // Background work outlives the foreground prompt; cancellation owns the whole native session.
-        const cancellation = Promise.resolve().then(() => this.cancelProviderSession(sessionId));
+        const sessionEnding = options?.sessionEnding === true;
+        const cancellation = Promise.resolve().then(() => this.cancelProviderSession(sessionId, sessionEnding));
         this.providerCancellation = cancellation;
         try {
           await cancellation;
@@ -4386,9 +5005,6 @@ export class AcpBackend implements AgentBackend {
     if (!settledInTime) {
       logger.debug('[AcpBackend] Cancellation acknowledgement or prompt RPC did not settle; closing the ACP connection');
       await this.cleanupInitializedProcessConnection({ graceMs: 250 });
-      if (this.activePromptRpc === activePromptRpc) {
-        this.activePromptRpc = null;
-      }
     }
 
     this.emit({ type: 'status', status: 'stopped', detail: 'Cancelled by user' });
@@ -4497,6 +5113,7 @@ export class AcpBackend implements AgentBackend {
     this.connection = null;
     this.acpSessionId = null;
     this.negotiatedSessionCapabilities = NO_NEGOTIATED_ACP_SESSION_CAPABILITIES;
+    this.negotiatedMcpCapabilities = null;
     this.toolCalls.dispose();
     await this.plans.reset();
     this.planStatePublisher = null;

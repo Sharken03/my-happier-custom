@@ -4,6 +4,7 @@ import type {
   ConnectedServiceCredentialRevisionV1,
   ConnectedServiceLimitCategoryV1,
   ProviderAccountUsageRecordId,
+  SessionOpenUrlActionV1,
 } from '@happier-dev/protocol';
 import type { ConnectedServiceSharedGenerationMutationCurrentness } from '../credentials/lifecycleTypes';
 import type { ConnectedServiceAccountTransitionVerificationResult } from '../accountTransitions/connectedServiceAccountTransition';
@@ -53,6 +54,8 @@ export type ConnectedServiceRuntimeFailureClassification = Readonly<{
   providerAccountUsageRecordId?: ProviderAccountUsageRecordId | null;
   resetsAtMs: number | null;
   retryAfterMs?: number | null;
+  /** Set only when the durable scheduler replays an accepted failure: when it was first observed. */
+  replayedFailureObservedAtMs?: number;
   quotaScope?: ConnectedServiceRuntimeQuotaScope;
   providerLimitId?: string | null;
   sourceProviderAccountId?: string | null;
@@ -63,7 +66,7 @@ export type ConnectedServiceRuntimeFailureClassification = Readonly<{
   runtimeIssueFingerprint?: string | null;
   sourceAccountLabel?: string | null;
   failingAccessTokenFingerprint?: string | null;
-  action?: Readonly<{ kind: 'open_url'; url: string }> | null;
+  action?: SessionOpenUrlActionV1 | null;
   planType: string | null;
   rateLimits: unknown | null;
   source: 'structured_provider_error' | 'stable_provider_message' | 'provider_runtime_marker';

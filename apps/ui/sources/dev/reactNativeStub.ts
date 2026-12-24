@@ -61,6 +61,8 @@ export const InteractionManager = {
 } as const;
 export const Keyboard = {
     addListener: () => ({ remove: () => {} }),
+    // Sheets dismiss the keyboard before they open; the stub must not throw.
+    dismiss: () => {},
 } as const;
 export const Linking = {
     canOpenURL: async () => true,
@@ -110,6 +112,19 @@ class AnimatedInterpolation extends AnimatedValue {
     }
 }
 
+type AnimatedOperand = AnimatedValue | number;
+const readAnimatedOperand = (operand: AnimatedOperand) => (typeof operand === 'number' ? operand : operand.__getValue());
+
+/** `Animated.add` / `subtract` / `multiply`: a node that reads its operands' current values. */
+class AnimatedOperation extends AnimatedValue {
+    constructor(readonly operands: readonly [AnimatedOperand, AnimatedOperand], readonly combine: (a: number, b: number) => number) {
+        super(0);
+    }
+    override __getValue() {
+        return this.combine(readAnimatedOperand(this.operands[0]), readAnimatedOperand(this.operands[1]));
+    }
+}
+
 /**
  * A native-driven loop as the stub sees it. Tests never tick frames, so what they CAN observe is
  * which loops a component left running: started loops land here and stopped ones leave.
@@ -123,7 +138,12 @@ type AnimationStub = { start: (cb?: (result: { finished: boolean }) => void) => 
 export const Animated = {
     Value: AnimatedValue as any,
     createAnimatedComponent: (component: any) => component,
-    timing: (_value: any, _config: any) => ({
+    add: (a: AnimatedOperand, b: AnimatedOperand): any => new AnimatedOperation([a, b], (x, y) => x + y),
+    subtract: (a: AnimatedOperand, b: AnimatedOperand): any => new AnimatedOperation([a, b], (x, y) => x - y),
+    multiply: (a: AnimatedOperand, b: AnimatedOperand): any => new AnimatedOperation([a, b], (x, y) => x * y),
+    timing: (_value: any, config: any) => ({
+        // Kept so tests can read the easing a native-driven timing was given.
+        config,
         start: (cb?: any) => {
             cb?.({ finished: true });
         },

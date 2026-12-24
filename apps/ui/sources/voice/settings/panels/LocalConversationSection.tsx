@@ -19,6 +19,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { LocalVoiceSttGroup } from '@/voice/settings/panels/localStt/LocalVoiceSttGroup';
 import { LocalVoiceHandsFreeGroup } from '@/voice/settings/panels/localStt/LocalVoiceHandsFreeGroup';
+import { LocalVoiceDictationModeGroup } from '@/voice/settings/panels/localStt/LocalVoiceDictationModeGroup';
 import { LocalVoiceTtsGroup } from '@/voice/settings/panels/localTts/LocalVoiceTtsGroup';
 import { resetGlobalVoiceAgentPersistence } from '@/voice/agent/resetGlobalVoiceAgentPersistence';
 import { canAgentResume } from '@/agents/runtime/resumeCapabilities';
@@ -48,6 +49,7 @@ export function LocalConversationSection(props: {
   const [openMenu, setOpenMenu] = React.useState<
     | null
     | 'conversationMode'
+    | 'transcriptDelivery'
     | 'mediatorBackend'
     | 'mediatorMachineTarget'
     | 'mediatorRootSessionPolicy'
@@ -254,6 +256,29 @@ export function LocalConversationSection(props: {
             setOpenMenu(null);
           }}
         />
+        {cfg.conversationMode === 'direct_session' ? (
+          <DropdownMenu
+            open={openMenu === 'transcriptDelivery'}
+            onOpenChange={(next) => setOpenMenu(next ? 'transcriptDelivery' : null)}
+            variant="selectable"
+            search={false}
+            selectedId={cfg.transcriptDelivery}
+            showCategoryTitles={false}
+            matchTriggerWidth={true}
+            connectToTrigger={true}
+            rowKind="item"
+            popoverBoundaryRef={props.popoverBoundaryRef}
+            itemTrigger={{ title: t('settingsVoice.local.transcriptDelivery') }}
+            items={[
+              { id: 'send', title: t('common.send') },
+              { id: 'composer', title: t('settingsVoice.local.transcriptDeliveryComposer') },
+            ]}
+            onSelect={(id) => {
+              if (id === 'send' || id === 'composer') setCfg({ transcriptDelivery: id });
+              setOpenMenu(null);
+            }}
+          />
+        ) : null}
       </ItemGroup>
 
       <LocalVoiceSttGroup
@@ -266,6 +291,11 @@ export function LocalConversationSection(props: {
         cfgStt={cfg.stt}
         handsFree={cfg.handsFree}
         setHandsFree={(next) => setCfg({ handsFree: next })}
+      />
+
+      <LocalVoiceDictationModeGroup
+        dictationMode={cfg.dictationMode !== false}
+        setDictationMode={(next) => setCfg({ dictationMode: next })}
       />
 
       <LocalVoiceTtsGroup

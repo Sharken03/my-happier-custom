@@ -96,7 +96,7 @@ export interface ItemProps {
      */
     rowRole?: 'item' | 'menu';
     rightElement?: React.ReactNode;
-    onPress?: () => void;
+    onPress?: (event?: unknown) => void;
     onDoublePress?: () => void;
     onLongPress?: () => void;
     onMouseDownCapture?: (event: unknown) => void;
@@ -237,6 +237,7 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
     centerContent: {
         flex: 1,
+        minWidth: 0,
         justifyContent: 'center',
     },
     title: {
@@ -466,7 +467,7 @@ export const Item = React.memo<ItemProps>((props) => {
             return;
         }
 
-        onPress?.();
+        onPress?.(event);
     }, [copy, handleCopy, isWeb, onDoublePress, onPress]);
 
     const handleLongPress = React.useCallback(() => {

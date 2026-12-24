@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { NormalizedMessage } from '../typesRaw';
+import { NormalizedMessage, normalizeRawMessage } from '../typesRaw';
 import { createReducer } from './reducer';
 import { reducer } from './reducer';
 import { AgentState } from '../domains/state/storageTypes';
@@ -351,6 +351,193 @@ describe('reducer', () => {
                 contextSize: 938_843,
                 contextSizeIsReported: false,
                 contextWindowTokens: 1_000_000,
+            });
+        });
+
+        it.each(['acp-prompt-usage', 'acp-session-update-usage'])('preserves reported context occupancy after aggregate %s', (key) => {
+            const state = createReducer();
+
+            const usageUpdate = normalizeRawMessage('agy-usage-update-1', null, 1000, {
+                role: 'agent',
+                content: {
+                    type: 'acp',
+                    provider: 'agy',
+                    data: {
+                        type: 'token_count',
+                        key: 'acp-usage-update',
+                        tokens: {
+                            total: 298_554,
+                            used: 298_554,
+                            size: 1_000_000,
+                        },
+                        id: 'agy-usage-update-1',
+                    },
+                },
+            });
+            const aggregateUsage = normalizeRawMessage('agy-turn-usage-1', null, 2000, {
+                role: 'agent',
+                content: {
+                    type: 'acp',
+                    provider: 'agy',
+                    data: {
+                        type: 'token_count',
+                        key,
+                        tokens: {
+                            total: 4_710_000,
+                            input: 66_690,
+                            output: 18_172,
+                            cache_read: 4_625_138,
+                        },
+                        id: 'agy-turn-usage-1',
+                    },
+                },
+            });
+
+            expect(usageUpdate).not.toBeNull();
+            expect(aggregateUsage).not.toBeNull();
+
+            reducer(state, [usageUpdate!]);
+            const result = reducer(state, [aggregateUsage!]);
+
+            expect(result.usage).toEqual({
+                inputTokens: 66_690,
+                outputTokens: 18_172,
+                cacheCreation: 0,
+                cacheRead: 4_625_138,
+                contextSize: 298_554,
+                contextSizeIsReported: true,
+                contextWindowTokens: 1_000_000,
+            });
+        });
+
+        it('does not derive active context from acp-prompt-usage before an explicit usage_update arrives', () => {
+            const state = createReducer();
+
+            const promptUsage = normalizeRawMessage('agy-prompt-usage-only', null, 1000, {
+                role: 'agent',
+                content: {
+                    type: 'acp',
+                    provider: 'agy',
+                    data: {
+                        type: 'token_count',
+                        key: 'acp-prompt-usage',
+                        tokens: {
+                            total: 4_710_000,
+                            input: 66_690,
+                            output: 18_172,
+                            cache_read: 4_625_138,
+                        },
+                        id: 'agy-prompt-usage-only',
+                    },
+                },
+            });
+
+            expect(promptUsage).not.toBeNull();
+
+            const result = reducer(state, [promptUsage!]);
+
+            expect(result.usage).toEqual({
+                inputTokens: 66_690,
+                outputTokens: 18_172,
+                cacheCreation: 0,
+                cacheRead: 4_625_138,
+                contextSize: 0,
+                contextSizeIsReported: false,
+            });
+        });
+
+        it('preserves contextSizeIsReported when context-window-only telemetry follows explicit context_used_tokens', () => {
+            const state = createReducer();
+
+            reducer(state, [
+                {
+                    id: 'reported-context-1',
+                    localId: null,
+                    createdAt: 1000,
+                    role: 'agent',
+                    isSidechain: false,
+                    content: [],
+                    usage: {
+                        input_tokens: 1_200,
+                        output_tokens: 0,
+                        context_used_tokens: 1_200,
+                        context_window_tokens: 258_400,
+                    },
+                },
+            ]);
+
+            const result = reducer(state, [
+                {
+                    id: 'window-only-cumulative-2',
+                    localId: null,
+                    createdAt: 2000,
+                    role: 'agent',
+                    isSidechain: false,
+                    content: [],
+                    usage: {
+                        input_tokens: 500_000,
+                        output_tokens: 25_000,
+                        context_window_tokens: 258_400,
+                    },
+                },
+            ]);
+
+            expect(result.usage).toEqual({
+                inputTokens: 500_000,
+                outputTokens: 25_000,
+                cacheCreation: 0,
+                cacheRead: 0,
+                contextSize: 1_200,
+                contextSizeIsReported: true,
+                contextWindowTokens: 258_400,
+            });
+        });
+
+        it('still derives contextSize from subsequent per-message usage after an earlier reported result', () => {
+            const state = createReducer();
+
+            reducer(state, [
+                {
+                    id: 'claude-result-telemetry',
+                    localId: null,
+                    createdAt: 1000,
+                    role: 'agent',
+                    isSidechain: false,
+                    content: [],
+                    usage: {
+                        input_tokens: 500,
+                        output_tokens: 100,
+                        context_used_tokens: 20_000,
+                        context_window_tokens: 200_000,
+                    },
+                },
+            ]);
+
+            const result = reducer(state, [
+                {
+                    id: 'claude-next-assistant-message',
+                    localId: null,
+                    createdAt: 2000,
+                    role: 'agent',
+                    isSidechain: false,
+                    content: [],
+                    usage: {
+                        input_tokens: 2_000,
+                        output_tokens: 300,
+                        cache_creation_input_tokens: 1_000,
+                        cache_read_input_tokens: 25_000,
+                    },
+                },
+            ]);
+
+            expect(result.usage).toEqual({
+                inputTokens: 2_000,
+                outputTokens: 300,
+                cacheCreation: 1_000,
+                cacheRead: 25_000,
+                contextSize: 28_000,
+                contextSizeIsReported: false,
+                contextWindowTokens: 200_000,
             });
         });
 
@@ -729,6 +916,77 @@ describe('reducer', () => {
             expect(toolMessage?.tool?.state).toBe('unavailable');
             expect(toolMessage?.tool?.completedAt).toBe(1500);
             expect(toolMessage?.tool?.result).toBeUndefined();
+        });
+
+        describe('older history page applied after the turn ended', () => {
+            // The app applies the newest page first, so the turn end can arrive before the call.
+            function toolCall(id: string, createdAt: number, name = 'CodeSearch'): NormalizedMessage {
+                return {
+                    id: `tool-call-${id}`,
+                    localId: null,
+                    createdAt,
+                    role: 'agent',
+                    isSidechain: false,
+                    content: [{
+                        type: 'tool-call',
+                        id,
+                        name,
+                        input: { query: 'foo' },
+                        description: null,
+                        uuid: `tool-uuid-${id}`,
+                        parentUUID: null,
+                    }],
+                };
+            }
+            function readyEvent(id: string, createdAt: number): NormalizedMessage {
+                return { id, localId: null, createdAt, role: 'event', isSidechain: false, content: { type: 'ready' } };
+            }
+            function readTool(state: ReturnType<typeof createReducer>, id: string) {
+                const messageId = state.toolIdToMessageId.get(id);
+                return messageId ? state.messages.get(messageId)?.tool : null;
+            }
+
+            it('closes a running call from an older page after a ready event', () => {
+                const state = createReducer();
+                reducer(state, [readyEvent('ready-1', 1500)]);
+                reducer(state, [toolCall('tool-1', 1000, 'SubAgent')]);
+
+                expect(readTool(state, 'tool-1')?.state).toBe('unavailable');
+                expect(readTool(state, 'tool-1')?.completedAt).toBe(1500);
+            });
+
+            it('closes a running call from an older page after a terminal lifecycle event', () => {
+                const state = createReducer();
+                reducer(state, [{
+                    id: 'event-complete-1',
+                    localId: null,
+                    createdAt: 2000,
+                    role: 'event',
+                    isSidechain: false,
+                    content: { type: 'task-lifecycle', event: 'task_complete', id: 'turn-1' },
+                }]);
+                reducer(state, [toolCall('tool-1', 1000)]);
+
+                expect(readTool(state, 'tool-1')?.state).toBe('unavailable');
+                expect(readTool(state, 'tool-1')?.completedAt).toBe(2000);
+            });
+
+            it('closes the call at the first turn end after it, as live order does', () => {
+                const state = createReducer();
+                reducer(state, [readyEvent('ready-2', 3000)]);
+                reducer(state, [readyEvent('ready-1', 1500)]);
+                reducer(state, [toolCall('tool-1', 1000)]);
+
+                expect(readTool(state, 'tool-1')?.completedAt).toBe(1500);
+            });
+
+            it('keeps a call running that started after the last turn end', () => {
+                const state = createReducer();
+                reducer(state, [readyEvent('ready-1', 1500)]);
+                reducer(state, [toolCall('tool-1', 2000)]);
+
+                expect(readTool(state, 'tool-1')?.state).toBe('running');
+            });
         });
 
         it('applies late success results after unavailable closure', () => {

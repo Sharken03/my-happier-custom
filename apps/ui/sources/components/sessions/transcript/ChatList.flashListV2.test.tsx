@@ -986,6 +986,10 @@ vi.mock('@/components/sessions/transcript/toolCalls/units/ToolCallsGroupUnitHead
         renderedToolGroupUnitHeaderProps.push(props);
         return React.createElement('ToolCallsGroupUnitHeaderRowWithSessionCommon', props);
     },
+    ToolCallsGroupUnitLiveHeaderRow: (props: any) => {
+        renderedToolGroupUnitHeaderProps.push(props);
+        return React.createElement('ToolCallsGroupUnitLiveHeaderRow', props);
+    },
 }));
 
 vi.mock('@/components/sessions/transcript/toolCalls/units/ToolCallsGroupUnitToolRow', () => ({
@@ -5212,7 +5216,8 @@ describe('ChatList (FlashList v2)', () => {
             flushOptions: { turns: 1 },
         });
 
-        expect(readStyleMinHeight(findTranscriptItemShell(wide, 'a1').props.style)).toBeUndefined();
+        // No measured height is reserved: only the 1 px that every row shell keeps.
+        expect(readStyleMinHeight(findTranscriptItemShell(wide, 'a1').props.style)).toBe(1);
         unmountTrackedFlashListChatList(wide);
 
         const narrowAgain = await renderTrackedFlashListChatList(<ChatList session={{ ...sessionState }} />);
@@ -5277,7 +5282,8 @@ describe('ChatList (FlashList v2)', () => {
 
         const second = await renderTrackedFlashListChatList(<ChatList session={{ ...sessionState }} />);
 
-        expect(readStyleMinHeight(findTranscriptItemShell(second, 'tool-1').props.style)).toBeUndefined();
+        // No measured height is reserved: only the 1 px that every row shell keeps.
+        expect(readStyleMinHeight(findTranscriptItemShell(second, 'tool-1').props.style)).toBe(1);
     });
 
     it('reuses module-level linear derived items on cold A-to-B-to-A remounts', async () => {
@@ -6046,7 +6052,7 @@ describe('ChatList (FlashList v2)', () => {
                 { turns: 2 },
             );
 
-            expect(loadOlderMessagesMock).toHaveBeenCalledWith('session-1', { limit: 37 });
+            expect(loadOlderMessagesMock).toHaveBeenCalledWith('session-1', expect.objectContaining({ limit: 37 }));
         });
     });
 
@@ -6111,7 +6117,7 @@ describe('ChatList (FlashList v2)', () => {
                 { turns: 2 },
             );
 
-            expect(loadOlderMessagesMock).toHaveBeenCalledWith('session-1', { limit: 37 });
+            expect(loadOlderMessagesMock).toHaveBeenCalledWith('session-1', expect.objectContaining({ limit: 37 }));
         });
     });
 

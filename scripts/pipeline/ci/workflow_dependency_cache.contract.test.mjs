@@ -75,6 +75,13 @@ test('installs that produce the same dependency tree share one modules cache ent
   for (const value of [canonical, scripted, platform]) assert.doesNotMatch(value, /[,\s]/);
 });
 
+test('a caller that owns its install gets no restore, install or save from this action', () => {
+  // With the restore skipped there is no cache hit, so every other step needs its own guard.
+  for (const step of loadInstallActionSteps()) {
+    assert.match(step.if ?? '', /inputs\.restore-only != 'true'|cache-hit == 'true'/, step.name);
+  }
+});
+
 test('jobs restoring the installed-modules cache do not also restore the Yarn download cache', () => {
   // A modules-cache hit verifies offline as "Already up-to-date" without reading Yarn's
   // download cache, so restoring that multi-GB archive in the same job only costs time and

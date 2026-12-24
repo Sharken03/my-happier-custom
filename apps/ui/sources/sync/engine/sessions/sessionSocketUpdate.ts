@@ -1,3 +1,4 @@
+import { traceTranscriptMerge } from '@/sync/domains/session/realtime/transcriptMergeTrace';
 import type { NormalizedMessage } from '@/sync/typesRaw';
 import { normalizeRawMessage } from '@/sync/typesRaw';
 import { computeNextSessionSeqFromUpdate } from '@/sync/domains/session/sequence/realtimeSessionSeq';
@@ -109,6 +110,7 @@ type HandleSessionMessageSocketUpdateParams = {
     applyCacheOnlySessionProjectionPatch?: (params: Readonly<{
         sessionId: string;
         updateData: any;
+        cloudCopyLeftAt?: null;
         rawMessage: ApiMessage | undefined;
         messageSeq: number | null;
         updateType: 'new-message' | 'message-updated';
@@ -126,8 +128,6 @@ type HandleSessionMessageSocketUpdateParams = {
     applyMessages: (sessionId: string, messages: NormalizedMessage[]) => void;
     enqueueMessages?: (sessionId: string, messages: NormalizedMessage[]) => void;
     onNormalizedMessagesApplied?: (sessionId: string, messages: NormalizedMessage[]) => void;
-    isMutableToolCall: (sessionId: string, toolUseId: string) => boolean;
-    invalidateScmStatus: (sessionId: string) => void;
     isSessionMessagesLoaded: (sessionId: string) => boolean;
     isSessionActivelyViewed?: (sessionId: string) => boolean;
     getSessionMaterializedMaxSeq: (sessionId: string) => number;
@@ -229,6 +229,7 @@ function applyProjectionOnlySessionPatch(params: Readonly<{
     if (params.applyCacheOnlySessionProjectionPatch?.({
         sessionId: params.sessionId,
         updateData: params.updateData,
+        ...(params.updateData.body.cloudCopyLeftAt === null ? { cloudCopyLeftAt: null } : {}),
         rawMessage: params.rawMessage,
         messageSeq: params.messageSeq,
         updateType: params.updateType,
@@ -286,7 +287,7 @@ function applyAlreadyLoadedReplayProjectionPatch(params: Readonly<{
     }]);
 }
 
-type SessionProjectionPatch = Partial<Pick<Session, 'seq' | 'updatedAt' | 'meaningfulActivityAt'>>;
+type SessionProjectionPatch = Partial<Pick<Session, 'seq' | 'updatedAt' | 'meaningfulActivityAt' | 'cloudCopyLeftAt'>>;
 
 function hasSessionProjectionPatch(patch: SessionProjectionPatch): boolean {
     return Object.keys(patch).length > 0;
@@ -330,6 +331,8 @@ function buildMessageSessionProjectionPatch(params: Readonly<{
         && (params.updateType === 'new-message' || advancesSeq || advancesMeaningfulActivityAt);
 
     return {
+        ...(params.updateData.body.cloudCopyLeftAt === null && typeof params.session.cloudCopyLeftAt === 'number'
+            && (updateCreatedAt ?? 0) >= params.session.cloudCopyLeftAt ? { cloudCopyLeftAt: null } : {}),
         ...(advancesSeq ? { seq: nextSessionSeq } : {}),
         ...(advancesUpdatedAt ? { updatedAt: updateCreatedAt } : {}),
         ...(advancesMeaningfulActivityAt ? { meaningfulActivityAt: nextMeaningfulActivityAt } : {}),
@@ -347,8 +350,6 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
         fetchSessions,
         applyMessages,
         enqueueMessages,
-        isMutableToolCall,
-        invalidateScmStatus,
         isSessionMessagesLoaded,
         getSessionMaterializedMaxSeq,
         markSessionMaterializedMaxSeq,
@@ -395,6 +396,12 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                 applySessions,
             });
         }
+        traceTranscriptMerge('durable-skip-replay', () => ({
+            sessionId,
+            messageId: rawMessage?.id ?? null,
+            seq: normalizedMessageSeq,
+            prevMaterializedMaxSeq,
+        }));
         if (inferLifecycle) {
             syncPerformanceTelemetry.count('sync.sessions.socket.newMessage.replaySkipped', {
                 prevMaterializedMaxSeq,
@@ -415,6 +422,18 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
         visible: sessionActivelyViewed,
         fullContentConsumerActive,
     });
+    traceTranscriptMerge('durable-route', () => ({
+        sessionId,
+        updateType,
+        messageId: rawMessage?.id ?? null,
+        seq: normalizedMessageSeq,
+        route: routeDecision.route,
+        reason: routeDecision.reason,
+        mode: realtimeProjectionMode,
+        visible: sessionActivelyViewed,
+        fullContentConsumerActive,
+        messagesLoaded: sessionMessagesLoaded,
+    }));
     recordDurableRealtimeRouteDecision({
         mode: realtimeProjectionMode,
         sessionId,
@@ -534,6 +553,7 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                 : normalizeMessage();
             if (lastMessage) {
                 applyTranscriptObservationMetadata(lastMessage, rawMessage);
+                if (typeof rawMessage.updatedAt === 'number') lastMessage.serverUpdatedAt = rawMessage.updatedAt;
             }
 
             const shouldInferLifecycle = inferLifecycle && !isRecoveredHistory;
@@ -633,25 +653,12 @@ async function handleSessionMessageSocketUpdate(params: HandleSessionMessageSock
                     }
                 }
 
-                let hasMutableTool = false;
                 if (!enqueueMessages) {
                     markStreamingMessagesAppliedForSessionUiTelemetry({
                         sessionId,
                         messages: [normalizedMessage],
                         source: 'socketMessage',
                     });
-                }
-                if (
-                    lastMessage.role === 'agent' &&
-                    Array.isArray(lastMessage.content) &&
-                    lastMessage.content.length > 0 &&
-                    lastMessage.content[0] &&
-                    (lastMessage.content[0] as any).type === 'tool-result'
-                ) {
-                    hasMutableTool = isMutableToolCall(sessionId, (lastMessage.content[0] as any).tool_use_id);
-                }
-                if (hasMutableTool) {
-                    invalidateScmStatus(sessionId);
                 }
             }
 

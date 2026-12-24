@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { createStreamingRevealCadence } from './streamingRevealCadence';
 import { createStreamingTextPacer, type StreamingTextPacer } from './streamingTextPacer';
 
 type StreamingTextSmoothingResult = Readonly<{
@@ -20,6 +21,8 @@ const FRAME_BACKSTOP_MS = 120;
  * `isStreaming` stays true until the reveal has drained and the text has been
  * quiet for `settleDelayMs`, at which point callers swap to the static path.
  *
+ * Reveals keep a pause that follows their measured cost (see streamingRevealCadence.ts).
+ *
  * The text present when pacing first engages is seeded without animation, so
  * opening an already-streaming session never replays existing content.
  */
@@ -39,6 +42,7 @@ export function useStreamingTextSmoothing(params: Readonly<{
     const [streamingState, setStreamingState] = React.useState(false);
 
     const pacerRef = React.useRef<StreamingTextPacer | null>(null);
+    const [cadence] = React.useState(createStreamingRevealCadence);
     const lastChangeAtMsRef = React.useRef<number | null>(null);
     const rafHandleRef = React.useRef<number | null>(null);
     const frameTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -139,8 +143,15 @@ export function useStreamingTextSmoothing(params: Readonly<{
     const runTick = React.useCallback(() => {
         const pacer = pacerRef.current;
         if (pacer == null) return;
-        const result = pacer.tick(Date.now());
+        const nowMs = Date.now();
+        const cadenceWaitMs = cadence.readWaitMs(nowMs);
+        if (cadenceWaitMs > 0) {
+            scheduleWake(cadenceWaitMs);
+            return;
+        }
+        const result = pacer.tick(nowMs);
         if (result.changed) {
+            cadence.markRevealStarted(nowMs);
             setDisplayText(pacer.getDisplayText());
         }
         if (result.drained) {
@@ -152,7 +163,10 @@ export function useStreamingTextSmoothing(params: Readonly<{
             return;
         }
         scheduleFrame();
-    }, [armSettleTimer, scheduleFrame, scheduleWake]);
+    }, [armSettleTimer, cadence, scheduleFrame, scheduleWake]);
+    React.useLayoutEffect(() => {
+        cadence.markRevealCommitted(Date.now());
+    }, [cadence, displayText]);
     React.useLayoutEffect(() => {
         runTickRef.current = runTick;
     }, [runTick]);
@@ -162,6 +176,7 @@ export function useStreamingTextSmoothing(params: Readonly<{
             cancelFrame();
             clearSettleTimer();
             pacerRef.current = null;
+            cadence.dropPendingReveal();
             lastChangeAtMsRef.current = null;
             if (displayText !== targetText) {
                 setDisplayText(targetText);
@@ -191,6 +206,7 @@ export function useStreamingTextSmoothing(params: Readonly<{
             }
             if (pacer.isDrained()) {
                 // Non-append or oversized delta jumped straight to the target.
+                cadence.dropPendingReveal();
                 setDisplayText(pacer.getDisplayText());
                 armSettleTimer();
             } else {
@@ -201,6 +217,7 @@ export function useStreamingTextSmoothing(params: Readonly<{
         }
     }, [
         armSettleTimer,
+        cadence,
         cancelFrame,
         clearSettleTimer,
         displayText,
@@ -222,6 +239,7 @@ export function useStreamingTextSmoothing(params: Readonly<{
             if (pacer == null || pacer.isDrained()) return;
             cancelFrame();
             pacer.flush();
+            cadence.dropPendingReveal();
             setDisplayText(pacer.getDisplayText());
             armSettleTimer();
         };
@@ -229,7 +247,7 @@ export function useStreamingTextSmoothing(params: Readonly<{
         return () => {
             documentMaybe.removeEventListener('visibilitychange', onVisibilityChange);
         };
-    }, [armSettleTimer, cancelFrame, enabled]);
+    }, [armSettleTimer, cadence, cancelFrame, enabled]);
 
     React.useEffect(() => {
         return () => {
