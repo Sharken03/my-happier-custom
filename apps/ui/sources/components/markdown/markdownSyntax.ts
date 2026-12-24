@@ -1,9 +1,48 @@
+import { TreeFragment, type Tree } from '@lezer/common';
 import { GFM, parser } from '@lezer/markdown';
 
 const markdownParser = parser.configure(GFM);
 
-export function parseMarkdownSyntax(source: string) {
-    return markdownParser.parse(source);
+/** The last parse of one growing text. Give the same object to each parse of that text. */
+export type MarkdownSyntaxHistory = { last: Readonly<{ source: string; tree: Tree }> | null };
+
+export function createMarkdownSyntaxHistory(): MarkdownSyntaxHistory {
+    return { last: null };
+}
+
+function readCommonPrefixLength(left: string, right: string): number {
+    if (right.startsWith(left)) return left.length;
+    // Binary search over native string compares; a per-character loop is slow on Hermes.
+    let same = 0;
+    let different = Math.min(left.length, right.length) + 1;
+    while (different - same > 1) {
+        const middle = (same + different) >> 1;
+        if (right.startsWith(left.slice(0, middle))) same = middle;
+        else different = middle;
+    }
+    return same;
+}
+
+/**
+ * With a history, the parser reuses the blocks before the first changed character, so a streamed
+ * reply costs one parse of its tail per update. The tree is the same as without a history.
+ */
+export function parseMarkdownSyntax(source: string, history?: MarkdownSyntaxHistory): Tree {
+    const last = history?.last ?? null;
+    if (last?.source === source) return last.tree;
+    let fragments: readonly TreeFragment[] | undefined;
+    if (last) {
+        const unchanged = readCommonPrefixLength(last.source, source);
+        fragments = TreeFragment.applyChanges(TreeFragment.addTree(last.tree), [{
+            fromA: unchanged,
+            toA: last.source.length,
+            fromB: unchanged,
+            toB: source.length,
+        }]);
+    }
+    const tree = markdownParser.parse(source, fragments);
+    if (history) history.last = { source, tree };
+    return tree;
 }
 
 export type MarkdownInlineCode = Readonly<{

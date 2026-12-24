@@ -5,6 +5,7 @@ import {
     splitMarkdownIntoBlockSources,
     type MarkdownBlockSource,
 } from '../streaming/splitMarkdownIntoBlockSources';
+import type { MarkdownSyntaxHistory } from '../markdownSyntax';
 import type { MarkdownSourceRange } from '../parseMarkdown';
 import type { MarkdownRenderSegment } from './markdownRenderSegmentTypes';
 import {
@@ -174,6 +175,8 @@ export function splitMarkdownRenderSegments(params: Readonly<{
     splitEnrichedSourceRanges?: boolean;
     /** Allowed image hosts; empty or absent while the setting is off. */
     remoteImageHosts?: readonly string[];
+    /** Set by a caller that splits one growing text again and again; see `parseMarkdownSyntax`. */
+    syntaxHistory?: MarkdownSyntaxHistory;
 }>): MarkdownRenderSegment[] {
     const remoteImageHosts = params.remoteImageHosts ?? [];
     // The static cache is keyed on the markdown only. A text with an image can split another way
@@ -190,7 +193,7 @@ export function splitMarkdownRenderSegments(params: Readonly<{
         ? preprocessStreamingMarkdown(params.markdown)
         : params.markdown;
     const renderMarkdown = normalizeLooseListContinuations(repairedMarkdown);
-    const blockSources = splitMarkdownIntoBlockSources(renderMarkdown);
+    const blockSources = splitMarkdownIntoBlockSources(renderMarkdown, params.syntaxHistory);
     const locatedSources = locateSources(
         renderMarkdown,
         remoteImageHosts.length > 0 ? splitParagraphsAtRemoteImageLines(blockSources, remoteImageHosts) : blockSources,

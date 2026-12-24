@@ -8,6 +8,7 @@ import { setClipboardStringSafe } from '@/utils/ui/clipboard';
 
 import type { Option, OptionLongPressHandler } from '../MarkdownBlockView';
 import type { MarkdownSelectionAction, MarkdownSourceRange, MarkdownSourceRangeAction, MarkdownSourceRangeLayoutObserver } from '../MarkdownView';
+import { createMarkdownSyntaxHistory } from '../markdownSyntax';
 import { usePreparedStreamingMarkdown, type MarkdownStreamingMode } from '../streaming/usePreparedStreamingMarkdown';
 import type { StreamingTextRevealPreset } from '../streaming/streamingTextRevealConfig';
 import type { MarkdownRenderingProfile } from './MarkdownRenderingProfile';
@@ -107,6 +108,7 @@ export const MarkdownViewRenderer = React.memo((props: MarkdownViewRendererProps
     const remoteImageHostsKey = remoteImageHosts.join(',');
     // Last split for the same split options; reused per unchanged segment while a message grows.
     const previousSplitRef = React.useRef<Readonly<{ options: string; segments: MarkdownRenderSegment[] }> | null>(null);
+    const [syntaxHistory] = React.useState(createMarkdownSyntaxHistory);
     const segments = React.useMemo(() => {
         const hosts = remoteImageHostsKey ? remoteImageHostsKey.split(',') : NO_REMOTE_IMAGE_HOSTS;
         // The streaming cache is keyed on the markdown only, as the static one; see the splitter.
@@ -125,6 +127,7 @@ export const MarkdownViewRenderer = React.memo((props: MarkdownViewRendererProps
             streamingRepair: 'prepared',
             splitEnrichedSourceRanges: sourceRangeInteractionsActive,
             remoteImageHosts: hosts,
+            syntaxHistory: props.streamingMode === 'streaming' ? syntaxHistory : undefined,
         }));
         previousSplitRef.current = { options: splitOptions, segments: nextSegments };
         if (cached || !streamCacheable) return nextSegments;
@@ -136,7 +139,7 @@ export const MarkdownViewRenderer = React.memo((props: MarkdownViewRendererProps
             segments: nextSegments,
         });
         return nextSegments;
-    }, [preparedMarkdown, props.streamingMode, props.streamingParseCacheKey, remoteImageHostsKey, sourceRangeInteractionsActive]);
+    }, [preparedMarkdown, props.streamingMode, props.streamingParseCacheKey, remoteImageHostsKey, sourceRangeInteractionsActive, syntaxHistory]);
     const segmentKeys = React.useMemo(() => {
         if (!props.sourceRangeLayoutObserver) return segments.map((segment) => segment.key);
         const occurrences = new Map<string, number>();
