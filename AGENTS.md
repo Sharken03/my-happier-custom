@@ -355,3 +355,24 @@ Before finalizing:
 - Confirm the canonical owner, relevant consumers, and surrounding same-concept paths were inspected; refactor touched split-brains and do not leave a competing active implementation or bypass.
 - If behavior changed, prove RED → GREEN with the smallest meaningful owner-level test, mock only genuine system boundaries, and run relevant validation.
 - Report the outcome honestly, including failed or skipped checks, blockers, and residual risk.
+
+## Tests på telefonen (vitest)
+
+Vitest er let nok til telefonen — det er kun *kompilering* der dræber Termux. Men de scripts der
+pakker vitest ind, bygger og starter tit langt mere end den ene testfil, man vil køre:
+
+- **Enkelt fil (RED/GREEN): brug vitest direkte, ikke package-scripts.**
+  `yarn --cwd apps/ui vitest run --config vitest.config.ts <fil>` (eller `apps/cli`). Det er præcis
+den form CI bruger i `typecheck.yml`. `apps/cli/scripts/runVitestShards.mjs` **dropper**
+positionelle filtre, så et "filtreret" kald kører alle 64 shards + 19 isolerede kørsler i stedet.
+- **`yarn test:unit` kompilerer TypeScript.** `apps/ui/package.json` kører `ensure:workspace:built`
+først, som ved enhver ændring i `packages/*/src` bygger den pakke (tsgo) — samme kommandofamilie
+som typecheck-forbuddet. Kør vitest direkte når det kun er tests.
+- **Shard-tal: 32 (UI) og 64 (CLI) er CI-fan-out, kørt serielt her.** Til fuld suite lokalt:
+`HAPPIER_UI_VITEST_SHARDS=6`, `HAPPIER_CLI_VITEST_SHARDS=4`. 32 er load-bearing i CI (RPC-timeout),
+så hold øje med afbrudte shards hvis den hæves igen.
+- **Heap-loft:** shard-børnene får 8 GB V8-loft fra `withNodeHeapLimit.mjs`; enheden har ~7,5 GB.
+Sæt `HAPPIER_UI_TEST_MAX_OLD_SPACE_SIZE_MB=1536` (samme for CLI) så en løbsk fork fejler som
+JS-heap-OOM i stedet for at Android-LMK dræber hele Termux.
+- **Fuld suite hører på GitHub**, ikke her; se `~/projekter/happier/.github/build-8t/README.md` for
+CI-triggere og cache-opførsel.
