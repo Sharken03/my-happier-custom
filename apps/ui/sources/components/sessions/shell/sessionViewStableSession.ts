@@ -129,20 +129,28 @@ export function useStableSessionViewShellSession(session: Session | null): Sessi
     return ref.current.session;
 }
 
-const sessionViewShellSessionCache = new Map<string, { signature: string; session: Session }>();
+// `latest` is the record of the last call. The selector runs on every store notification, also for each
+// stream delta that leaves the session alone; those calls stop at the reference check.
+const sessionViewShellSessionCache = new Map<string, { signature: string; session: Session; latest: Session }>();
+
+export function resetSessionViewShellSessionCacheForTests(): void {
+    sessionViewShellSessionCache.clear();
+}
 
 function buildSessionViewShellSessionCacheKey(sessionId: string, serverScopeId: string | null): string {
     return `${serverScopeId ?? 'unscoped'}\u0000${sessionId}`;
 }
 
 function getStableSessionViewShellSession(session: Session, serverScopeId: string | null): Session {
-    const signature = buildSessionViewShellSessionSignature(session);
     const cacheKey = buildSessionViewShellSessionCacheKey(session.id, serverScopeId);
     const cached = sessionViewShellSessionCache.get(cacheKey);
+    if (cached?.latest === session) return cached.session;
+    const signature = buildSessionViewShellSessionSignature(session);
     if (cached?.signature === signature) {
+        sessionViewShellSessionCache.set(cacheKey, { ...cached, latest: session });
         return cached.session;
     }
-    sessionViewShellSessionCache.set(cacheKey, { signature, session });
+    sessionViewShellSessionCache.set(cacheKey, { signature, session, latest: session });
     return session;
 }
 

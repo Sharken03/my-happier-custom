@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
     areSessionMetadataStabilityEqual,
+    buildFullSessionMetadataSignature,
     buildSessionMetadataStabilitySignature,
+    buildStableJsonSignature,
+    reuseUnchangedSessionMetadataEntries,
 } from './sessionMetadataStability';
 
 const base: any = {
@@ -48,5 +51,34 @@ describe('buildSessionMetadataStabilitySignature cache', () => {
         const next = buildSessionMetadataStabilitySignature({ ...metadata, name: 'two' } as any);
         expect(next).not.toBe(first);
         expect(next).toContain('two');
+    });
+});
+
+describe('reuseUnchangedSessionMetadataEntries', () => {
+    it.each(cases)('keeps the content of the new metadata: %s', (_name, prev, next) => {
+        expect(reuseUnchangedSessionMetadataEntries(prev, next) ?? null).toEqual(next ?? null);
+    });
+
+    it('returns the previous object for an equal copy', () => {
+        expect(reuseUnchangedSessionMetadataEntries(base, structuredClone(base))).toBe(base);
+    });
+
+    it('keeps the unchanged entries when one entry changes', () => {
+        const next = { ...structuredClone(base), summary: { text: 'Fix the parser', updatedAt: 2 } };
+        const result = reuseUnchangedSessionMetadataEntries(base, next);
+        expect(result.sessionModelsV1).toBe(base.sessionModelsV1);
+        expect(result.summary).toBe(next.summary);
+    });
+
+    it('drops a removed entry', () => {
+        const { tags: _tags, ...next } = structuredClone(base);
+        expect(reuseUnchangedSessionMetadataEntries(base, next)).not.toHaveProperty('tags');
+    });
+});
+
+describe('buildFullSessionMetadataSignature', () => {
+    it.each(cases)('separates the same pairs as the plain signature: %s', (_name, prev, next) => {
+        expect(buildFullSessionMetadataSignature(prev) === buildFullSessionMetadataSignature(next))
+            .toBe(buildStableJsonSignature(prev) === buildStableJsonSignature(next));
     });
 });

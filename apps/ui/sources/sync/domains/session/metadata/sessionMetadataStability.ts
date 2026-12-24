@@ -1,4 +1,5 @@
 import type { Metadata } from '@/sync/domains/state/storageTypes';
+import { areSessionValuesDeepEqual } from '@/sync/domains/session/areSessionValuesDeepEqual';
 
 const METADATA_TIMESTAMP_ONLY_KEYS = new Set([
     'readStateV1',
@@ -118,4 +119,44 @@ export function areSessionMetadataStabilityEqual(
         if (signatureOfMetadataEntry(key, left) !== signatureOfMetadataEntry(key, right)) return false;
     }
     return true;
+}
+
+/**
+ * Each metadata update decrypts to all-new objects, also for the entries that did not change (the
+ * model list alone can be tens of KB). Keeping the previous object for each equal entry lets every
+ * later comparison stop at a reference check. Returns `previous` itself when nothing changed.
+ */
+export function reuseUnchangedSessionMetadataEntries<T extends Metadata | null | undefined>(previous: T, next: T): T {
+    if (previous === next || !previous || !next) return next;
+    const before = previous as Record<string, unknown>;
+    const after = next as Record<string, unknown>;
+    const keys = Object.keys(after);
+    let changed = keys.length !== Object.keys(before).length;
+    const reconciled: Record<string, unknown> = {};
+    for (const key of keys) {
+        const same = Object.prototype.hasOwnProperty.call(before, key)
+            && areSessionValuesDeepEqual(before[key], after[key]);
+        reconciled[key] = same ? before[key] : after[key];
+        if (!same) changed = true;
+    }
+    return changed ? reconciled as T : previous;
+}
+
+const signatureByMetadataEntry = new WeakMap<object, string>();
+
+/** Signature of the complete metadata, `updatedAt` fields included. Entries are cached by reference. */
+export function buildFullSessionMetadataSignature(metadata: Metadata | null | undefined): string {
+    if (!metadata) return 'null';
+    const record = metadata as Record<string, unknown>;
+    // JSON drops undefined entries.
+    return Object.keys(record).filter((key) => record[key] !== undefined).sort().map((key) => {
+        const value = record[key];
+        if (value === null || typeof value !== 'object') return `${key}:${buildStableJsonSignature(value)}`;
+        let signature = signatureByMetadataEntry.get(value);
+        if (signature === undefined) {
+            signature = buildStableJsonSignature(value);
+            signatureByMetadataEntry.set(value, signature);
+        }
+        return `${key}:${signature}`;
+    }).join('\u001e');
 }

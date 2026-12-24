@@ -758,6 +758,9 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         settingsState.current = { experiments: true, featureToggles: {}, codexBackendMode: 'acp' };
         sessionMetadataOverrides.current = {};
         sessionStateOverrides.current = {};
+        // The session fixture is one object with getters, so its content changes behind the same reference.
+        const { resetSessionViewShellSessionCacheForTests } = await import('./sessionViewStableSession');
+        resetSessionViewShellSessionCacheForTests();
         pendingMessagesState.listeners.clear();
         pendingMessagesState.current = { messages: [], discarded: [], isLoaded: true };
         shellSessionOverride.current = null;

@@ -5,6 +5,7 @@ import type {
     Machine,
     Session,
 } from '../../domains/state/storageTypes';
+import { reuseUnchangedSessionMetadataEntries } from '@/sync/domains/session/metadata/sessionMetadataStability';
 import type { NormalizedMessage } from '../../typesRaw';
 import type { SessionListViewItem } from '../../domains/session/listing/sessionListViewData';
 import { readSessionArchivePending, type SessionArchiveOperation, type SessionArchiveOperations } from '../../domains/session/listing/sessionArchiveState';
@@ -90,7 +91,8 @@ import type { SessionActionDraft } from '@/sync/domains/sessionActions/sessionAc
 import type { SessionActionDraftStatus } from '@/sync/domains/sessionActions/sessionActionDraftTypes';
 
 import type { StoreGet, StoreSet } from './_shared';
-import { areSessionValuesDeepEqual, areStoredSessionsEqual } from './areStoredSessionsEqual';
+import { areSessionValuesDeepEqual } from '../../domains/session/areSessionValuesDeepEqual';
+import { areStoredSessionsEqual } from './areStoredSessionsEqual';
 import { applyAgentStateUpdateToSessionMessages } from './messages';
 import type { SessionMessages } from './messages';
 import { persistSessionModelData } from './sessionModelPersistence';
@@ -686,12 +688,16 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             // Update sessions with calculated presence using centralized resolver
             sessions.forEach(incomingSession => {
                 const previousSession = state.sessions[incomingSession.id];
-                const session = stripLegacySessionDraftField(projectRetainedSessionLink(
+                const reconciledSession = stripLegacySessionDraftField(projectRetainedSessionLink(
                     reconcileSessionLifecycleProjection(
                         state.sessionListRenderables[incomingSession.id],
                         reconcileSessionSnapshot(previousSession, incomingSession),
                     ),
                 ));
+                const metadata = reuseUnchangedSessionMetadataEntries(previousSession?.metadata ?? null, reconciledSession.metadata);
+                const session = metadata === reconciledSession.metadata
+                    ? reconciledSession
+                    : { ...reconciledSession, metadata };
                 const presence = resolveSessionPresence(session);
 
                 // Preserve existing local mode selections, or load them from persisted local state.
