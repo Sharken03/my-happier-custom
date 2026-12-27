@@ -4,7 +4,6 @@ import { useShallow } from 'zustand/react/shallow';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { storage } from '@/sync/domains/state/storage';
 import { buildSessionMetadataStabilitySignatureValue } from '@/sync/domains/session/metadata/sessionMetadataStability';
-import { resolveServerIdForSessionIdFromLocalState } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { StorageState } from '@/sync/store/types';
 
@@ -67,34 +66,52 @@ function buildShellVisibleAgentStateRequestSignatureValue(
     return signature.length > 0 ? signature : null;
 }
 
+// Session turns, rollback starts, metadata and agent state grow with the session and keep their
+// identity across the per-message session updates of a streamed turn. The shell signature is
+// rebuilt on every store notification, so their serialized parts are memoized by object identity:
+// an update that did not replace them costs no re-serialization.
+const serializedPartByObject = new WeakMap<object, string>();
+
+function serializeByIdentity<T extends object>(value: T | null | undefined, serialize: (value: T) => unknown): string {
+    if (value === null || value === undefined) return 'null';
+    const cached = serializedPartByObject.get(value);
+    if (cached !== undefined) return cached;
+    const serialized = JSON.stringify(serialize(value)) ?? 'null';
+    serializedPartByObject.set(value, serialized);
+    return serialized;
+}
+
 export function buildSessionViewShellSessionSignature(session: Session): string {
-    return JSON.stringify({
-        id: session.id,
-        serverId: normalizeServerId((session as { serverId?: unknown }).serverId),
-        hasTranscriptHistory: (session.seq ?? 0) > 0,
-        createdAt: session.createdAt ?? 0,
-        active: session.active === true,
-        archivedAt: session.archivedAt ?? null,
-        agentStateVersion: session.agentStateVersion ?? null,
-        encryptionMode: session.encryptionMode ?? null,
-        presence: session.presence ?? null,
-        thinking: session.thinking === true,
-        optimisticThinkingAt: session.thinking ? null : session.optimisticThinkingAt ?? null,
-        thinkingGraceUntil: session.thinking ? null : session.thinkingGraceUntil ?? null,
-        latestTurnId: session.latestTurnId ?? null,
-        latestTurnStatus: session.latestTurnStatus ?? null,
-        lastRuntimeIssue: session.lastRuntimeIssue ?? null,
-        owner: session.owner ?? null,
-        accessLevel: session.accessLevel ?? null,
-        canApprovePermissions: session.canApprovePermissions ?? null,
-        pendingPermissionRequestCount: session.pendingPermissionRequestCount ?? null,
-        pendingUserActionRequestCount: session.pendingUserActionRequestCount ?? null,
-        pendingRequestObservedAt: session.pendingRequestObservedAt ?? null,
-        rollbackEligibleTurnStarts: session.rollbackEligibleTurnStarts ?? null,
-        sessionTurns: session.sessionTurns ?? null,
-        agentStateRequests: buildShellVisibleAgentStateRequestSignatureValue(session.agentState),
-        metadata: buildShellVisibleMetadataSignatureValue(session.metadata),
-    });
+    return [
+        JSON.stringify({
+            id: session.id,
+            serverId: normalizeServerId((session as { serverId?: unknown }).serverId),
+            hasTranscriptHistory: (session.seq ?? 0) > 0,
+            createdAt: session.createdAt ?? 0,
+            active: session.active === true,
+            archivedAt: session.archivedAt ?? null,
+            cloudCopyLeftAt: session.cloudCopyLeftAt ?? null,
+            agentStateVersion: session.agentStateVersion ?? null,
+            encryptionMode: session.encryptionMode ?? null,
+            presence: session.presence ?? null,
+            thinking: session.thinking === true,
+            optimisticThinkingAt: session.thinking ? null : session.optimisticThinkingAt ?? null,
+            thinkingGraceUntil: session.thinking ? null : session.thinkingGraceUntil ?? null,
+            latestTurnId: session.latestTurnId ?? null,
+            latestTurnStatus: session.latestTurnStatus ?? null,
+            lastRuntimeIssue: session.lastRuntimeIssue ?? null,
+            owner: session.owner ?? null,
+            accessLevel: session.accessLevel ?? null,
+            canApprovePermissions: session.canApprovePermissions ?? null,
+            pendingPermissionRequestCount: session.pendingPermissionRequestCount ?? null,
+            pendingUserActionRequestCount: session.pendingUserActionRequestCount ?? null,
+            pendingRequestObservedAt: session.pendingRequestObservedAt ?? null,
+        }),
+        serializeByIdentity(session.rollbackEligibleTurnStarts, (value) => value),
+        serializeByIdentity(session.sessionTurns, (value) => value),
+        serializeByIdentity(session.agentState, (agentState) => buildShellVisibleAgentStateRequestSignatureValue(agentState)),
+        serializeByIdentity(session.metadata, (metadata) => buildShellVisibleMetadataSignatureValue(metadata)),
+    ].join('\u0000');
 }
 
 export function useStableSessionViewShellSession(session: Session | null): Session | null {
@@ -112,59 +129,59 @@ export function useStableSessionViewShellSession(session: Session | null): Sessi
     return ref.current.session;
 }
 
-const sessionViewShellSessionCache = new Map<string, { signature: string; session: Session }>();
+// `latest` is the record of the last call. The selector runs on every store notification, also for each
+// stream delta that leaves the session alone; those calls stop at the reference check.
+const sessionViewShellSessionCache = new Map<string, { signature: string; session: Session; latest: Session }>();
+
+export function resetSessionViewShellSessionCacheForTests(): void {
+    sessionViewShellSessionCache.clear();
+}
 
 function buildSessionViewShellSessionCacheKey(sessionId: string, serverScopeId: string | null): string {
     return `${serverScopeId ?? 'unscoped'}\u0000${sessionId}`;
 }
 
 function getStableSessionViewShellSession(session: Session, serverScopeId: string | null): Session {
-    const signature = buildSessionViewShellSessionSignature(session);
     const cacheKey = buildSessionViewShellSessionCacheKey(session.id, serverScopeId);
     const cached = sessionViewShellSessionCache.get(cacheKey);
+    if (cached?.latest === session) return cached.session;
+    const signature = buildSessionViewShellSessionSignature(session);
     if (cached?.signature === signature) {
+        sessionViewShellSessionCache.set(cacheKey, { ...cached, latest: session });
         return cached.session;
     }
-    sessionViewShellSessionCache.set(cacheKey, { signature, session });
+    sessionViewShellSessionCache.set(cacheKey, { signature, session, latest: session });
     return session;
 }
 
-export function selectSessionViewShellSessionForRouteState(
-    state: Pick<StorageState, 'sessions' | 'sessionListViewDataByServerId'>,
+export function selectSessionRecordForRouteState(
+    state: Pick<StorageState, 'sessions'>,
     sessionId: string,
     expectedServerId?: string | null,
 ): Session | null {
     const session = state.sessions[sessionId] ?? null;
     if (!session) return null;
 
-    const normalizedExpectedServerId = normalizeServerId(expectedServerId);
-    let resolvedServerScopeId = normalizeServerId((session as { serverId?: unknown }).serverId);
-    if (normalizedExpectedServerId) {
-        const cachedServerId = normalizeServerId(resolveServerIdForSessionIdFromLocalState({
-            sessions: state.sessions as Record<string, { serverId?: unknown } | null>,
-            sessionListViewDataByServerId: state.sessionListViewDataByServerId,
-        }, sessionId));
-        if (!cachedServerId || !areServerProfileIdentifiersEquivalent(cachedServerId, normalizedExpectedServerId)) {
-            return null;
-        }
-        resolvedServerScopeId = cachedServerId;
+    const routeServerId = normalizeServerId(expectedServerId);
+    const recordServerId = normalizeServerId(session.serverId);
+    if (routeServerId && (!recordServerId || !areServerProfileIdentifiersEquivalent(recordServerId, routeServerId))) {
+        return null;
     }
+    return session;
+}
 
-    return getStableSessionViewShellSession(session, resolvedServerScopeId);
+export function selectSessionViewShellSessionForRouteState(
+    state: Pick<StorageState, 'sessions'>,
+    sessionId: string,
+    expectedServerId?: string | null,
+): Session | null {
+    const session = selectSessionRecordForRouteState(state, sessionId, expectedServerId);
+    return session ? getStableSessionViewShellSession(session, normalizeServerId(session.serverId)) : null;
 }
 
 export function useSessionViewShellSession(sessionId: string, expectedServerId?: string | null): Session | null {
     return storage(
-        useShallow((state) => {
-            return selectSessionViewShellSessionForRouteState(
-                {
-                    sessions: state.sessions,
-                    sessionListViewDataByServerId: state.sessionListViewDataByServerId,
-                },
-                sessionId,
-                expectedServerId,
-            );
-        }),
+        useShallow((state) => selectSessionViewShellSessionForRouteState(state, sessionId, expectedServerId)),
     );
 }
 

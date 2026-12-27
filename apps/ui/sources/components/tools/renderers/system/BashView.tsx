@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { ToolCall } from '@/sync/domains/messages/messageTypes';
 import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
@@ -11,12 +12,14 @@ import { extractStdStreams, tailTextWithEllipsis } from '../../normalization/par
 import { CodeView } from '@/components/ui/media/CodeView';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { ToolResultFormatToggle, useToolResultFormat } from '../../shell/views/ToolResultFormatToggle';
 
 export const BashView = React.memo((props: { tool: ToolCall; metadata: Metadata | null; detailLevel?: 'title' | 'summary' | 'full' }) => {
     const { input, result, state } = props.tool;
     const rawCommand = extractShellCommand(input) ?? (typeof (input as any)?.command === 'string' ? (input as any).command : '');
     const rawCommandTrimmed = typeof rawCommand === 'string' ? rawCommand.trim() : String(rawCommand ?? '');
     const command = stripShellCommandPreludeForDisplay(rawCommandTrimmed);
+    const cwd = typeof input?.cwd === 'string' && input.cwd.trim() ? input.cwd : null;
     const isFullView = props.detailLevel === 'full';
     const didStripPrelude = rawCommandTrimmed.length > 0 && command !== rawCommandTrimmed;
 
@@ -60,20 +63,32 @@ export const BashView = React.memo((props: { tool: ToolCall; metadata: Metadata 
         parsedStreams?.stderr
             ? (isFullView ? parsedStreams.stderr : tailTextWithEllipsis(parsedStreams.stderr, maxCompletedChars))
             : null;
+    // The full view offers a Format toggle when the finished stdout is JSON.
+    const format = useToolResultFormat(completedStdout, isFullView && state === 'completed');
 
     return (
         <>
+            {format.formatted !== null ? (
+                <View style={styles.formatToggle}>
+                    <ToolResultFormatToggle on={format.on} onToggle={format.toggle} />
+                </View>
+            ) : null}
             <ToolSectionView>
                 <CommandView 
                     command={command}
-                    stdout={state === 'running' ? streamingStdout : (state === 'completed' ? completedStdout : null)}
+                    stdout={state === 'running' ? streamingStdout : (state === 'completed' ? format.shown : null)}
                     stderr={state === 'running' ? streamingStderr : (state === 'completed' ? completedStderr : null)}
                     error={error}
                     hideEmptyOutput
                     fullWidth={isFullView}
                 />
+                {cwd ? (
+                    <Text selectable style={styles.commandContext}>
+                        {t('tools.bashView.cwd', { cwd })}
+                    </Text>
+                ) : null}
                 {backgroundTaskId ? (
-                    <Text style={styles.backgroundNotice} numberOfLines={2}>
+                    <Text style={styles.commandContext} numberOfLines={2}>
                         {t('tools.bashView.backgroundNotice')}
                     </Text>
                 ) : null}
@@ -83,7 +98,7 @@ export const BashView = React.memo((props: { tool: ToolCall; metadata: Metadata 
                     <Text style={styles.commandDiffHint} numberOfLines={3}>
                         {t('tools.bashView.commandDiffHint')}
                     </Text>
-                    <CodeView code={rawCommandTrimmed} />
+                    <CodeView code={rawCommandTrimmed} language="bash" />
                 </ToolSectionView>
             ) : null}
         </>
@@ -91,7 +106,10 @@ export const BashView = React.memo((props: { tool: ToolCall; metadata: Metadata 
 });
 
 const styles = StyleSheet.create((theme) => ({
-    backgroundNotice: {
+    formatToggle: {
+        marginHorizontal: 12,
+    },
+    commandContext: {
         marginTop: 6,
         marginHorizontal: 12,
         fontSize: 13,

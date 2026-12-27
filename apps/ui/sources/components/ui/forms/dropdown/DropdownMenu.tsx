@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View, ViewStyle, StyleProp, TextStyle } from 'react-native';
+import { Platform, View, ViewStyle, StyleProp, TextStyle, useWindowDimensions } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { Popover, type PopoverAnchor, type PopoverPlacement } from '@/components/ui/popover';
@@ -118,6 +118,13 @@ export type DropdownMenuItemTriggerConfig = Readonly<{
     >;
 }>;
 
+/** How an item was chosen. A pointer press with Ctrl (Cmd on macOS) held reports `primaryModifier`. */
+export type DropdownMenuSelection = Readonly<{
+    primaryModifier: boolean;
+}>;
+
+const PLAIN_DROPDOWN_SELECTION: DropdownMenuSelection = Object.freeze({ primaryModifier: false });
+
 export type DropdownMenuProps = Readonly<{
     /**
      * The trigger element.
@@ -142,7 +149,7 @@ export type DropdownMenuProps = Readonly<{
     onOpenChange: (next: boolean) => void;
 
     items: ReadonlyArray<DropdownMenuItem>;
-    onSelect: (itemId: string) => void;
+    onSelect: (itemId: string, selection: DropdownMenuSelection) => void;
     /** When false, selecting an item does not close the popover (useful for multi-select menus). */
     closeOnSelect?: boolean;
     /**
@@ -263,6 +270,10 @@ export function DropdownMenu(props: DropdownMenuProps) {
     const createItemDisplay = props.createItemDisplay ?? null;
     const matchTriggerWidth = props.matchTriggerWidth ?? true;
     const maxWidthCap = props.maxWidthCap ?? (matchTriggerWidth ? 1024 : 320);
+    // Let content grow to the available room without requiring a whole window below the trigger.
+    const { height: windowHeight } = useWindowDimensions();
+    const maxHeightCap = props.maxHeightCap ?? windowHeight;
+    const placementMinSpace = props.maxHeightCap ?? 320;
     const emptyLabel = props.emptyLabel === undefined ? t('commandPalette.noCommandsFound') : props.emptyLabel;
     const contentPadding = rowVariant === 'slim' ? 12 : 16;
     const resultsPaddingBottom = typeof props.resultsPaddingBottom === 'number'
@@ -473,13 +484,13 @@ export function DropdownMenu(props: DropdownMenuProps) {
         props.onOpenChange(false);
         schedule(() => props.onCreateItem?.(query), DROPDOWN_ACTION_FRAME_FALLBACK_MS);
     }, [props, schedule, searchQuery]);
-    const commitSelection = React.useCallback((itemId: string) => {
+    const commitSelection = React.useCallback((itemId: string, selection: DropdownMenuSelection = PLAIN_DROPDOWN_SELECTION) => {
         if (!closeOnSelect || props.items.some((item) => item.id === itemId && item.keepMenuOpen)) {
-            props.onSelect(itemId);
+            props.onSelect(itemId, selection);
             return;
         }
         props.onOpenChange(false);
-        schedule(() => props.onSelect(itemId), DROPDOWN_ACTION_FRAME_FALLBACK_MS);
+        schedule(() => props.onSelect(itemId, selection), DROPDOWN_ACTION_FRAME_FALLBACK_MS);
     }, [closeOnSelect, props, schedule]);
 
     const dispatchMenuKey = (key: string) => {
@@ -604,21 +615,21 @@ export function DropdownMenu(props: DropdownMenuProps) {
         else scheduleSubmenuClose();
     }, [clearHoverTimer, scheduleSubmenuClose]);
 
-    const handlePressMenuItem = React.useCallback((item: SelectableMenuItem) => {
+    const handlePressMenuItem = React.useCallback((item: SelectableMenuItem, primaryModifier?: boolean) => {
         if (item.id === CREATE_ITEM_ID) {
             handleCreate();
             return;
         }
         if (item.hasSubmenu) return;
-        commitSelection(item.id);
+        commitSelection(item.id, primaryModifier ? { primaryModifier: true } : PLAIN_DROPDOWN_SELECTION);
     }, [commitSelection, handleCreate]);
-    const handleSubmenuSelect = React.useCallback((itemId: string) => {
+    const handleSubmenuSelect = React.useCallback((itemId: string, selection: DropdownMenuSelection) => {
         if (activeSubmenuItem?.submenu?.items.some((item) => item.id === itemId && item.keepMenuOpen)) {
-            props.onSelect(itemId);
+            props.onSelect(itemId, selection);
             return;
         }
         setActiveSubmenu(null);
-        commitSelection(itemId);
+        commitSelection(itemId, selection);
     }, [activeSubmenuItem, commitSelection, props]);
 
     const overlayArrowCfg = React.useMemo((): Omit<Exclude<FloatingOverlayArrow, boolean>, 'placement'> | null => {
@@ -645,7 +656,8 @@ export function DropdownMenu(props: DropdownMenuProps) {
                     anchor={props.popoverAnchor}
                     placement={props.placement ?? 'auto-vertical'}
                     gap={props.gap ?? 0}
-                    maxHeightCap={props.maxHeightCap ?? 320}
+                    maxHeightCap={maxHeightCap}
+                    placementMinSpace={placementMinSpace}
                     maxWidthCap={maxWidthCap}
                     edgePadding={edgePadding}
                     portal={{
@@ -738,9 +750,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
                                     selectedIndex={selectedIndex}
                                     onSelectionChange={handleResultsSelectionChange}
                                     swatchHighlightVisible={swatchHighlightVisible}
-                                    onPressItem={(item) => {
-                                        handlePressMenuItem(item);
-                                    }}
+                                    onPressItem={handlePressMenuItem}
                                     onOpenSubmenu={handleOpenSubmenu}
                                     onHoverItem={handleHoverItem}
                                     rowVariant={rowVariant}
@@ -749,6 +759,7 @@ export function DropdownMenu(props: DropdownMenuProps) {
                                     rowKind={props.rowKind}
                                     itemProps={props.itemRowProps}
                                     registerItemLayout={resultScroll.registerItemLayout}
+                                    revealResetKey={searchQuery}
                                     submenuAnchorRegistry={submenuAnchorsRef.current}
                                 />
                             </View>

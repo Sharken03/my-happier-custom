@@ -275,6 +275,8 @@ Before changing production behavior:
 - `scripts/workspaces/typescriptCommand.mjs` is the only compiler-selection owner. Orchestrators import it or use `runTypeScriptCli.mjs`/`buildTypeScriptPackageDist.mjs`; never add compiler fallbacks.
 - The `typescript` dependency remains on 5.9 for compiler-API consumers. Do not use it for compilation, remove it, or upgrade it independently without inventorying and validating those consumers.
 - The direct-`node` prohibition applies to shipped product runtime paths, not documented repository development commands.
+- On the 8T (Termux), never run any typecheck locally, in any workspace: not `yarn typecheck`, `yarn tsc`, `yarn workspace <name> typecheck`, `node scripts/workspaces/runTypeScriptCli.mjs`, `scripts/typecheck-local.sh`, or a check filtered to your own files or given a bigger heap. Typecheck runs on GitHub only. The UI check needs about 2.2 GB, and the CLI check also killed Termux on 17/11-2026. Android then kills all of Termux, and the restart resumes the sessions, which then start it again (12/11-2026). The parse alone needs about 1.4 GB (CLI) and 1.8 GB (UI), so no memory flag fixes it (measured 17/11-2026, `tools/typecheck-local/RESULTAT.md`). Run it in GitHub Actions instead: commit, then `git push origin <commit>:refs/heads/typecheck/<name>` (the push starts `typecheck.yml`; no other workflow runs on `typecheck/**`), then `gh run watch <id>`. Do not push to `sharken/8t` only to typecheck: that starts the web and APK builds. It checks the pushed commit, not uncommitted changes in the checkout. Never start a second run: first `gh run list -R Sharken03/my-happier-custom -w typecheck.yml -b typecheck/<name> -L 5`, and if a run is not `completed`, attach to it with `gh run watch`. A run that was cancelled, timed out or never started is `not run`, never "no errors".
+- Do not push a change to `.github/workflows/build-*.yml` or `.github/build-8t/**` to a branch while a build run for that branch is in progress (`gh run list -R Sharken03/my-happier-custom -b <branch> -L 10`). On 12/11-2026 two APK runs then failed to publish (HTTP 403 from the releases API). A failed Publish keeps the files as a workflow artifact for 7 days (`gh run download <id>`). Give a commit that only renames or edits workflows `[skip ci]`.
 
 ## Files, folders, and moves
 
@@ -353,3 +355,24 @@ Before finalizing:
 - Confirm the canonical owner, relevant consumers, and surrounding same-concept paths were inspected; refactor touched split-brains and do not leave a competing active implementation or bypass.
 - If behavior changed, prove RED → GREEN with the smallest meaningful owner-level test, mock only genuine system boundaries, and run relevant validation.
 - Report the outcome honestly, including failed or skipped checks, blockers, and residual risk.
+
+## Tests på telefonen (vitest)
+
+Vitest er let nok til telefonen — det er kun *kompilering* der dræber Termux. Men de scripts der
+pakker vitest ind, bygger og starter tit langt mere end den ene testfil, man vil køre:
+
+- **Enkelt fil (RED/GREEN): brug vitest direkte, ikke package-scripts.**
+  `yarn --cwd apps/ui vitest run --config vitest.config.ts <fil>` (eller `apps/cli`). Det er præcis
+den form CI bruger i `typecheck.yml`. `apps/cli/scripts/runVitestShards.mjs` **dropper**
+positionelle filtre, så et "filtreret" kald kører alle 64 shards + 19 isolerede kørsler i stedet.
+- **`yarn test:unit` kompilerer TypeScript.** `apps/ui/package.json` kører `ensure:workspace:built`
+først, som ved enhver ændring i `packages/*/src` bygger den pakke (tsgo) — samme kommandofamilie
+som typecheck-forbuddet. Kør vitest direkte når det kun er tests.
+- **Shard-tal: 32 (UI) og 64 (CLI) er CI-fan-out, kørt serielt her.** Til fuld suite lokalt:
+`HAPPIER_UI_VITEST_SHARDS=6`, `HAPPIER_CLI_VITEST_SHARDS=4`. 32 er load-bearing i CI (RPC-timeout),
+så hold øje med afbrudte shards hvis den hæves igen.
+- **Heap-loft:** shard-børnene får 8 GB V8-loft fra `withNodeHeapLimit.mjs`; enheden har ~7,5 GB.
+Sæt `HAPPIER_UI_TEST_MAX_OLD_SPACE_SIZE_MB=1536` (samme for CLI) så en løbsk fork fejler som
+JS-heap-OOM i stedet for at Android-LMK dræber hele Termux.
+- **Fuld suite hører på GitHub**, ikke her; se `~/projekter/happier/.github/build-8t/README.md` for
+CI-triggere og cache-opførsel.

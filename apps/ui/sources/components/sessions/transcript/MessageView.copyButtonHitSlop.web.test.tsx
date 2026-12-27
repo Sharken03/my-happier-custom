@@ -34,7 +34,7 @@ describe('MessageView (copy button hitSlop, web)', () => {
 
     it('keeps selectable message actions visible across rows while selection mode is active on web', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
-        storage.setState((state) => ({ settings: { ...state.settings, transcriptMessageSelectionEnabled: true } }));
+        storage.setState((state) => ({ settings: { ...state.settings, transcriptMessageSelectionEnabled: true, transcriptMessageActionsCopyOnly: false } }));
         const { MessageView } = await import('./MessageView');
         const { TranscriptMessageSelectionProvider } = await import('./messageSelection/TranscriptMessageSelectionContext');
 
@@ -84,7 +84,7 @@ describe('MessageView (copy button hitSlop, web)', () => {
 
     it('does not use hitSlop on web (avoids overlapping hit targets for sibling actions)', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
-        storage.setState((state) => ({ settings: { ...state.settings, transcriptMessageSelectionEnabled: true } }));
+        storage.setState((state) => ({ settings: { ...state.settings, transcriptMessageSelectionEnabled: true, transcriptMessageActionsCopyOnly: false } }));
         const { MessageView } = await import('./MessageView');
         const { TranscriptMessageSelectionProvider } = await import('./messageSelection/TranscriptMessageSelectionContext');
 

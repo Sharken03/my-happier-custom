@@ -291,6 +291,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: [],
     representation: 'server',
   },
+  'auth.signOutEverywhere': {
+    description: 'Ending every other sign-in of the Account from a signed-in app.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
   'auth.pairing.desktopQrMobileScan': {
     description: 'Pairing session support for desktop/web QR → logged-out mobile scan sign-in.',
     defaultFailMode: 'fail_closed',
@@ -362,6 +368,18 @@ const FEATURE_CATALOG_DEFINITION = {
     defaultFailMode: 'fail_closed',
     dependencies: [],
     representation: 'client',
+  },
+  plans: {
+    description: 'Plan limits, usage and offers for this server (Plans & Supporter page).',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
+  supporter: {
+    description: 'Supporter offer, avatar ring, credits, the GitHub star ask and the supporter prompt.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
   },
   bugReports: {
     description: 'Bug report submission and diagnostics capability.',

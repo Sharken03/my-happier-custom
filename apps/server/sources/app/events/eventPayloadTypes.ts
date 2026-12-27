@@ -25,6 +25,8 @@ export interface UserScopedConnection {
     connectionType: 'user-scoped';
     socket: Socket;
     userId: string;
+    sessionUpdateInterest?: string;
+    liveTranscriptDisabled?: true;
 }
 
 export interface MachineScopedConnection {
@@ -310,6 +312,8 @@ export type UpdateEvent = {
 // === EPHEMERAL EVENT TYPES (Transient) ===
 
 export type EphemeralEvent = {
+    type: 'provider-account-usage-refresh-requested';
+} | {
     type: 'activity';
     id: string;
     active: boolean;

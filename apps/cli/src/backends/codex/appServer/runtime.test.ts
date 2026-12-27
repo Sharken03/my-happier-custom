@@ -33,6 +33,8 @@ import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/sessionInput/SessionProviderInputConsumer';
 import { ProviderCliNotFoundError } from '@/runtime/managedTools/requireProviderCliCommand';
 import { readCodexTurnFailureSettlement } from '@/backends/codex/runtime/sessionTurnLifecycle';
+import { createDeferred } from '@/testkit/async/deferred';
+import { isAgentNativeSessionMissingError } from '@/session/agentTransition/agentNativeSessionMissing';
 import { waitForCondition } from '@/testkit/async/waitFor';
 import { createApiSessionClientFixture, createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -167,6 +169,7 @@ async function writeFakeCodexAppServerScript(params: Readonly<{
     omitTurnCompletedForPrompt?: string;
     failStateRuntimeInitializationOnce?: boolean;
     failLocalDbLogDbLockInitializationOnce?: boolean;
+    rejectResumeAsMissingRollout?: boolean;
 }>): Promise<string> {
     const scriptPath = join(params.dir, 'fake-codex-app-server.mjs');
     const script = [
@@ -256,6 +259,11 @@ async function writeFakeCodexAppServerScript(params: Readonly<{
         '        continue;',
         '    }',
         '    if (msg.method === "thread/resume") {',
+        `        if (${JSON.stringify(params.rejectResumeAsMissingRollout === true)}) {`,
+        // Observed on codex-cli 0.174.0 app-server for a thread id with no rollout.
+        '            process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32600, message: "no rollout found for thread id " + (msg.params?.threadId ?? "") } }) + "\\n");',
+        '            continue;',
+        '        }',
         `        if (${JSON.stringify(params.rejectPermissionsProfile === true)} && msg.params?.permissions) {`,
         '            process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32602, message: "invalid params: permissions unsupported" } }) + "\\n");',
         '            continue;',
@@ -860,6 +868,18 @@ async function writeFakeCodexAppServerScript(params: Readonly<{
         '            }, 20);',
         '            continue;',
         '        }',
+        '        if (text === "bridge-mcp-show-image") {',
+        '            setTimeout(() => {',
+        '                process.stdout.write(JSON.stringify({ method: "item/started", params: { item: { id: "mcp_show_1", type: "mcpToolCall", server: "happier", tool: "show_image", arguments: { path: "chart.png" } } } }) + "\\n");',
+        '            }, 6);',
+        '            setTimeout(() => {',
+        '                process.stdout.write(JSON.stringify({ method: "item/completed", params: { item: { id: "mcp_show_1", type: "mcpToolCall", result: { Ok: { content: [{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }, { type: "text", text: "{\\"shown\\":true}" }], isError: false } } } } }) + "\\n");',
+        '            }, 10);',
+        '            setTimeout(() => {',
+        '                process.stdout.write(JSON.stringify({ method: "turn/completed", params: { threadId: msg.params?.threadId ?? null, turn: { id: turnId } } }) + "\\n");',
+        '            }, 20);',
+        '            continue;',
+        '        }',
         '        if (text === "bridge-mcp-title-tool-completed-content-envelope") {',
         '            setTimeout(() => {',
         '                process.stdout.write(JSON.stringify({ method: "item/started", params: { item: { id: "mcp_title_content_1", type: "mcpToolCall", server: "happier", tool: "change_title", arguments: { title: "Content Envelope Title" } } } }) + "\\n");',
@@ -1307,7 +1327,7 @@ async function writeFakeCodexAppServerScript(params: Readonly<{
         '        }',
         '        if (text === "retry-then-failed-turn") {',
         '            setTimeout(() => {',
-        '                process.stdout.write(JSON.stringify({ method: "error", params: { threadId: msg.params?.threadId ?? null, turnId, willRetry: true, error: { message: "temporary upstream overload", codexErrorInfo: "other", additionalDetails: null } } }) + "\\n");',
+        '                process.stdout.write(JSON.stringify({ method: "error", params: { threadId: msg.params?.threadId ?? null, turnId, willRetry: true, error: { message: "Reconnecting... 2/5", codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } }, additionalDetails: "stream disconnected before completion: idle timeout waiting for websocket (Authorization: Bearer retry-secret-value)" } } }) + "\\n");',
         '            }, 8);',
         '            setTimeout(() => {',
         '                process.stdout.write(JSON.stringify({ method: "error", params: { threadId: msg.params?.threadId ?? null, turnId, willRetry: false, error: { message: "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header", codexErrorInfo: "other", additionalDetails: null } } }) + "\\n");',
@@ -1802,6 +1822,7 @@ describe('createCodexAppServerRuntime', () => {
             resumeRecoveryTimeoutMs?: number;
             failStateRuntimeInitializationOnce?: boolean;
             failLocalDbLogDbLockInitializationOnce?: boolean;
+            rejectResumeAsMissingRollout?: boolean;
         }> = {},
     ): Promise<{
         root: string;
@@ -1867,6 +1888,7 @@ describe('createCodexAppServerRuntime', () => {
             omitTurnCompletedForPrompt: options.omitTurnCompletedForPrompt,
             failStateRuntimeInitializationOnce: options.failStateRuntimeInitializationOnce,
             failLocalDbLogDbLockInitializationOnce: options.failLocalDbLogDbLockInitializationOnce,
+            rejectResumeAsMissingRollout: options.rejectResumeAsMissingRollout,
         });
         envScope.patch({
             HAPPIER_CODEX_APP_SERVER_BIN: fakeAppServer,
@@ -1970,6 +1992,23 @@ describe('createCodexAppServerRuntime', () => {
         ]));
     });
 
+    it('reports a missing native session when Codex has no rollout for the resumed thread', async () => {
+        const { root } = await createRuntimeFixture(
+            'happier-codex-app-server-runtime-missing-rollout-',
+            { rejectResumeAsMissingRollout: true },
+        );
+        const runtime = createCodexAppServerRuntime({
+            directory: root,
+            onThinkingChange: vi.fn(),
+            session: { updateMetadata: vi.fn() } as any,
+            permissionMode: 'default',
+        });
+
+        const error = await runtime.startOrLoad({ resumeId: 'thread-gone' }).then(() => null, (caught: unknown) => caught);
+
+        expect(isAgentNativeSessionMissingError(error)).toBe(true);
+    });
+
     it('retries native resume when Codex local and log SQLite databases are locked during startup', async () => {
         const { root, requestLogPath } = await createRuntimeFixture(
             'happier-codex-app-server-runtime-local-db-lock-startup-retry-',
@@ -2058,6 +2097,33 @@ describe('createCodexAppServerRuntime', () => {
         expect(requests.find((entry) => entry.method === 'thread/start')?.params).toMatchObject({
             config: { model_reasoning_effort: 'low' },
         });
+    });
+
+    it.each([
+        { entry: 'fresh', resumeId: undefined, threadId: 'thread-started' },
+        { entry: 'resumed', resumeId: 'existing-native-thread', threadId: 'existing-native-thread' },
+    ])('returns a $entry native attachment without waiting for the metadata write to be acknowledged', async ({ resumeId, threadId }) => {
+        const { root } = await createRuntimeFixture('happier-codex-native-attachment-publication-');
+        const metadata = createRuntimeMetadata(root);
+        const session = createApiSessionClientFixture({ metadata });
+        const releaseWrite = createDeferred();
+        let persistedThreadId: string | null = null;
+        vi.spyOn(session, 'updateMetadata').mockImplementation(async (updater) => {
+            if (updater(metadata).codexSessionId !== threadId) return;
+            await releaseWrite.promise;
+            persistedThreadId = threadId;
+        });
+        const runtime = createCodexAppServerRuntime({ directory: root, session, onThinkingChange: vi.fn() });
+        await runtime.startOrLoad({ resumeId, importHistory: false });
+        try {
+            // A slow metadata owner must not hold the local terminal launch; the write continues detached.
+            await expect(runtime.prepareThreadForCliAttach()).resolves.toBe(threadId);
+            expect(runtime.getPublishedSessionId()).toBe(threadId);
+            expect(persistedThreadId).toBeNull();
+        } finally {
+            releaseWrite.resolve();
+        }
+        await waitForCondition(() => persistedThreadId === threadId, { timeoutMs: 1000, label: 'detached native-attachment metadata publication' });
     });
 
     it('does not rename resumed threads when preparing native attachment', async () => {
@@ -5932,6 +5998,50 @@ describe('createCodexAppServerRuntime', () => {
         expect(JSON.stringify(finalAssistant?.opts.meta)).not.toContain('attachments.v1');
     });
 
+    it('puts show_image media on the Codex tool-call-result message, like other providers', async () => {
+        const { root } = await createRuntimeFixture('happier-codex-app-server-runtime-show-image-');
+        const persistedMediaItem = {
+            id: 'media-show-1',
+            role: 'output',
+            category: 'tool-artifact',
+            mediaKind: 'image',
+            mimeType: 'image/png',
+            name: 'chart.png',
+            path: '.happier/uploads/tool-output/mcp_show_1/media-show-1.png',
+            sizeBytes: 8,
+            origin: { source: 'tool-output', toolCallId: 'mcp_show_1' },
+        } as const;
+        const session = {
+            updateMetadata: vi.fn(),
+            sendAgentMessageCommitted: vi.fn(async () => {}),
+            sendCodexMessage: vi.fn(),
+        };
+        const sessionMediaPersist = vi.fn(async (_message: RuntimeSessionMediaMessage) => ({
+            media: [persistedMediaItem],
+            unavailable: [],
+        }));
+        const runtime = createCodexAppServerRuntime({
+            directory: root,
+            onThinkingChange: vi.fn(),
+            session: session as any,
+            sessionMedia: { persist: sessionMediaPersist },
+        });
+
+        await runtime.startOrLoad({});
+        await runtime.sendPrompt('bridge-mcp-show-image');
+
+        expect(sessionMediaPersist).toHaveBeenCalledOnce();
+        const resultCall = (session.sendCodexMessage.mock.calls as unknown as Array<[{ type?: string; callId?: string; output?: unknown }, { meta?: Record<string, any> }?]>)
+            .find(([body]) => body?.type === 'tool-call-result' && body.callId === 'mcp_show_1');
+        expect(resultCall?.[1]?.meta).toMatchObject({
+            happier: { kind: 'session_media.v1', payload: { media: [persistedMediaItem] } },
+        });
+        expect(JSON.stringify(resultCall?.[0]?.output)).not.toContain('iVBORw0KGgo=');
+        const committedMeta = session.sendAgentMessageCommitted.mock.calls
+            .map((call) => JSON.stringify((call as unknown[])[2] ?? null));
+        expect(committedMeta.some((meta) => meta.includes('media-show-1'))).toBe(false);
+    });
+
     it('bounds large and mixed persister results to the canonical combined media envelope limit', async () => {
         const { root } = await createRuntimeFixture('happier-codex-app-server-runtime-generated-image-bound-');
         const logSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
@@ -7067,6 +7177,52 @@ describe('createCodexAppServerRuntime', () => {
         expect(resumedThreadIndex).toBeGreaterThan(processExitIndex);
         expect(nextTurnIndex).toBeGreaterThan(resumedThreadIndex);
         expect(requestLog.filter((entry) => entry.method === 'thread/resume')).toHaveLength(1);
+    });
+
+    it('disposes the acquired process when reset cancels retained reattach', async () => {
+        const { root, requestLogPath } = await createRuntimeFixture('happier-codex-reattach-abort-');
+        const enteredResume = createDeferred();
+        const releasedResume = createDeferred();
+        let clientCount = 0;
+        let replacementDispose: ReturnType<typeof vi.fn> | undefined;
+        const runtime = createCodexAppServerRuntime({
+            directory: root,
+            onThinkingChange: vi.fn(),
+            session: createMutableApiSessionClientFixture({ metadata: createRuntimeMetadata(root) }),
+            createClient: async () => {
+                const client = await createCodexAppServerClient({ cwd: root });
+                if (++clientCount === 1) return client;
+                replacementDispose = vi.fn(client.dispose);
+                return {
+                    ...client,
+                    dispose: replacementDispose,
+                    readRuntimeSqliteHome: async options => {
+                        enteredResume.resolve();
+                        await Promise.race([releasedResume.promise, new Promise<void>(resolve => {
+                            options?.signal?.addEventListener('abort', () => resolve(), { once: true });
+                        })]);
+                        return null;
+                    },
+                };
+            },
+        });
+        try {
+            await runtime.startOrLoad({});
+            await runtime.sendPrompt('nonterminal-error-then-process-exit').catch(() => undefined);
+            await waitForCondition(async () => (await readRequestLog(requestLogPath))
+                .some(entry => entry.method === 'test/process-exit'), {
+                timeoutMs: 1_000, intervalMs: 2, label: 'provider process exit',
+            });
+            const nextPrompt = runtime.sendPrompt('after-exit').catch(() => undefined);
+            await enteredResume.promise;
+            await expect(runtime.reset()).resolves.toBeUndefined();
+            expect(replacementDispose).toHaveBeenCalledOnce();
+            await nextPrompt;
+        } finally {
+            releasedResume.resolve();
+            await runtime.reset().catch(() => undefined);
+            if (replacementDispose && !replacementDispose.mock.calls.length) await replacementDispose();
+        }
     });
 
     it('does not let an unknown terminal id claim a pending turn before its provider id is observed', async () => {
@@ -12176,7 +12332,7 @@ describe('createCodexAppServerRuntime', () => {
         expect(requestLog.filter((entry: { method: string }) => entry.method === 'thread/resume')).toHaveLength(0);
     });
 
-    it('suppresses retryable Codex errors until a later hard failure aborts the pending turn', async () => {
+    it('publishes a redacted reconnect notice and settles the turn on the later hard failure', async () => {
         const { root } = await createRuntimeFixture('happier-codex-app-server-runtime-retry-then-failed-turn-');
 
         const sendCodexMessage = vi.fn();
@@ -12202,13 +12358,14 @@ describe('createCodexAppServerRuntime', () => {
         expect(surfacedMessages[0]).toEqual(expect.objectContaining({
             message: expect.stringContaining('401 Unauthorized'),
         }));
-        expect(surfacedMessages[0]).toEqual(expect.not.objectContaining({
-            message: expect.stringContaining('temporary upstream overload'),
-        }));
         expect(sendCodexMessage).toHaveBeenCalledWith(expect.objectContaining({
             type: 'turn_aborted',
         }));
-        expect(sendSessionEvent).not.toHaveBeenCalled();
+        expect(sendSessionEvent).toHaveBeenCalledOnce();
+        const [notice] = sendSessionEvent.mock.calls[0]!;
+        expect(notice).toEqual({ type: 'message', message: expect.stringContaining('Reconnecting... 2/5') });
+        expect(notice.message).toContain('idle timeout waiting for websocket');
+        expect(notice.message).not.toContain('retry-secret-value');
     });
 
     it('rolls back the latest conversation turn through the app-server thread API and records its transcript seq range', async () => {

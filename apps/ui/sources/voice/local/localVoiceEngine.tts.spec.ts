@@ -267,6 +267,8 @@ describe('local voice engine TTS behavior', () => {
                         ...storage.getState().settings.voice.adapters,
                         local_direct: {
                             ...storage.getState().settings.voice.adapters.local_direct,
+                            // In dictation mode this tap ends the playback; localVoiceEngine.dictationMode.spec.ts covers that.
+                            dictationMode: false,
                             stt: {
                                 ...storage.getState().settings.voice.adapters.local_direct.stt,
                                 useDeviceStt: true,

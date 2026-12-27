@@ -44,7 +44,7 @@ import {
 } from '@happier-dev/protocol';
 import { invokeProviderCliInstall as invokeSharedProviderCliInstall } from '@/runtime/managedTools/invokeProviderCliInstall';
 import { existsSync, statSync } from 'node:fs';
-import { dirname, resolve as resolvePath } from 'node:path';
+import { dirname, isAbsolute, resolve as resolvePath } from 'node:path';
 import os from 'node:os';
 import { join } from 'node:path';
 import { rm } from 'node:fs/promises';
@@ -536,7 +536,14 @@ async function prepareAndInvokeCliProbeMethod(
             };
 
             if (method === 'probeModels') {
-                const result = await probeAgentModelsBestEffort({ ...commonParams, bypassCache: params?.bypassCache === true });
+                const requestedCwd = typeof params?.cwd === 'string' ? params.cwd.trim() : '';
+                const result = await probeAgentModelsBestEffort({
+                    ...commonParams,
+                    bypassCache: params?.bypassCache === true,
+                    // The catalog may use an ancestor of a missing path. Its config may not.
+                    includeConfiguredModel: params?.includeConfiguredModel === true
+                        && isAbsolute(requestedCwd) && resolvePath(requestedCwd) === cwd,
+                });
                 return { ok: true, result };
             }
             if (method === 'probeModes') {
@@ -657,6 +664,12 @@ function augmentCliCapabilityWithProbeModels(cap: Capability, agentId: AgentCata
 
 type CliCapabilitiesOptions = Readonly<{
     hasSessionAgentTransition?: () => boolean;
+    /**
+     * Build the service right after registration (default). A session runner turns this off:
+     * the build imports every agent's capability modules (about 0.3 s CPU on a phone) while the
+     * session starts, and a session is rarely asked for capabilities.
+     */
+    prewarm?: boolean;
 }>;
 
 export async function createCliCapabilitiesService(options?: CliCapabilitiesOptions): Promise<ReturnType<typeof createCapabilitiesService>> {
@@ -720,9 +733,11 @@ export function registerCapabilitiesHandlers(rpcHandlerManager: RpcHandlerRegist
     // Warm capability loaders after registration has returned. Several capability
     // modules import through the backend catalog; deferring one macrotask avoids
     // caching a partial catalog while daemon startup import cycles are settling.
-    setTimeout(() => {
-        void getService().catch(() => undefined);
-    }, 0);
+    if (options?.prewarm !== false) {
+        setTimeout(() => {
+            void getService().catch(() => undefined);
+        }, 0);
+    }
 
     rpcHandlerManager.registerHandler<{}, CapabilitiesDescribeResponse>(RPC_METHODS.CAPABILITIES_DESCRIBE, async () => {
         return (await getService()).describe();

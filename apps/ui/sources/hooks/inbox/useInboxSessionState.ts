@@ -8,7 +8,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import type { StorageState } from '@/sync/store/types';
 import type { SessionListViewItem } from '@/sync/domains/session/listing/sessionListViewData';
 import { createSessionSignatureLedger } from '@/activity/attention/sessionAttentionSignatureLedger';
-import { buildStableJsonSignature } from '@/sync/domains/session/metadata/sessionMetadataStability';
+import { buildFullSessionMetadataSignature, buildStableJsonSignature } from '@/sync/domains/session/metadata/sessionMetadataStability';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import {
     useSessionListRuntimeNowMs,
@@ -60,7 +60,7 @@ export function buildInboxSessionSourceSignature(session: Session): string {
         buildStableJsonSignature(session.lastRuntimeIssue),
         session.accessLevel ?? '',
         session.canApprovePermissions === true ? 1 : 0,
-        buildStableJsonSignature(session.metadata),
+        buildFullSessionMetadataSignature(session.metadata),
         buildStableJsonSignature(session.agentState),
     ].join('\u001f');
 }

@@ -301,6 +301,10 @@ vi.mock('@/components/sessions/transcript/toolCalls/units/ToolCallsGroupUnitHead
     capturedToolGroupUnitHeaderProps.push(props);
     return React.createElement('ToolCallsGroupUnitHeaderRowWithSessionCommon');
   },
+  ToolCallsGroupUnitLiveHeaderRow: (props: any) => {
+    capturedToolGroupUnitHeaderProps.push(props);
+    return React.createElement('ToolCallsGroupUnitLiveHeaderRow');
+  },
 }));
 
 vi.mock('@/components/sessions/transcript/toolCalls/units/ToolCallsGroupUnitToolRow', () => ({
@@ -410,6 +414,8 @@ describe('ChatList (forked transcript)', () => {
 
     it('renders ancestor-origin top-level tool groups as read-only through the current session', async () => {
         settingValues.transcriptGroupToolCalls = true;
+        // The default of 0 hides a collapsed group's tool rows; this test reads their props.
+        settingValues.transcriptToolCallsCollapsedPreviewCount = 1;
         settingValues.toolViewTimelineChromeMode = 'activity_feed';
         forkSnapshot.combinedMessagesById.p1 = {
             kind: 'tool-call',
@@ -523,7 +529,7 @@ describe('ChatList (forked transcript)', () => {
             await flushHookEffects({ cycles: 2, turns: 3 });
         });
 
-        expect(loadOlderForkAware).toHaveBeenCalledWith('child-1', { limit: 64 });
+        expect(loadOlderForkAware).toHaveBeenCalledWith('child-1', expect.objectContaining({ limit: 64 }));
 
         await screen.unmount();
     });

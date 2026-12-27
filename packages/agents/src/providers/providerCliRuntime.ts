@@ -16,11 +16,6 @@ export type ProviderCliManualInstallRecipes =
   | Partial<Record<ProviderCliInstallPlatform, ReadonlyArray<ProviderCliInstallCommand>>>
   | null;
 
-export type ProviderCliArchiveExtractionLimits = Readonly<{
-  maxFileBytes: number;
-  maxExpandedBytes: number;
-}>;
-
 export type ProviderCliManagedArchiveEntry = Readonly<{
   archivePath: string;
   destinationPath: string;
@@ -36,10 +31,10 @@ export type ProviderCliManagedInstallSpec =
       githubRepo: string;
       binaryName: string;
       assetNameByPlatform?: ProviderCliManagedAssetNameByPlatform;
+      archiveExtractionPolicy?: 'verified-release';
       archiveEntriesByPlatform?: Readonly<
         Record<ProviderCliInstallPlatform, ReadonlyArray<ProviderCliManagedArchiveEntry>>
       >;
-      archiveExtractionLimits?: ProviderCliArchiveExtractionLimits;
     }>
   | Readonly<{
       kind: 'managed_package';
@@ -118,6 +113,8 @@ export type ProviderCliRuntimeSpec = Readonly<{
   docsUrl?: string | null;
   /** The vendor's npm package, when the CLI is also published to npm and it is not already the managed package. */
   npmPackageName?: string | null;
+  /** The vendor's GitHub repository whose latest release tag is the CLI version, when no managed or npm source owns "latest". */
+  githubReleaseRepo?: string | null;
   nativeUpdate?: ProviderCliNativeUpdateSpec | null;
 }>;
 
@@ -181,6 +178,7 @@ export const PROVIDER_CLI_RUNTIME_SPECS: Readonly<Record<AgentId, ProviderCliRun
       kind: 'github_release_binary',
       githubRepo: 'openai/codex',
       binaryName: 'codex',
+      archiveExtractionPolicy: 'verified-release',
       assetNameByPlatform: {
         darwin: {
           arm64: 'codex-package-aarch64-apple-darwin.tar.gz',
@@ -219,14 +217,6 @@ export const PROVIDER_CLI_RUNTIME_SPECS: Readonly<Record<AgentId, ProviderCliRun
             destinationPath: 'codex-resources/codex-windows-sandbox-setup.exe',
           },
         ],
-      },
-      // Digest-verified rust-v0.163.0 Windows x64 expands to 465,689,987 bytes;
-      // its largest file is 341,270,320 bytes. Reuse the 0.3 Agent manifest's
-      // 512 MiB total budget while retaining the existing per-file budget and
-      // shared archive, entry-count, path and compression-ratio protections.
-      archiveExtractionLimits: {
-        maxFileBytes: 384 * 1024 * 1024,
-        maxExpandedBytes: 512 * 1024 * 1024,
       },
     },
     manualInstallKind: 'command',
@@ -491,8 +481,7 @@ export const PROVIDER_CLI_RUNTIME_SPECS: Readonly<Record<AgentId, ProviderCliRun
     binaryName: 'agy',
     knownCommandCandidates: [{ kind: 'homeBinDir', relativeDir: '.local/bin' }],
     sourcePreferenceDefault: 'system-first',
-    // Interactive `agy` stays system/vendor installed. The managed `agy_acp_server`
-    // ACP transport is owned by the runtime-installables seam, not this CLI spec.
+    // `agy` stays system/vendor installed and serves every Happier session (`agy acp`).
     managedInstall: null,
     manualInstallKind: 'vendor_recipe',
     manualInstallRecipes: {
@@ -503,6 +492,15 @@ export const PROVIDER_CLI_RUNTIME_SPECS: Readonly<Record<AgentId, ProviderCliRun
     acceptsJavaScriptFileOverride: false,
     installGuideUrl: 'https://antigravity.google/docs/cli/install',
     docsUrl: 'https://antigravity.google/docs/cli/install',
+    // Google publishes every agy release (tag = version, e.g. `1.5.18`) on this repository.
+    githubReleaseRepo: 'google-antigravity/antigravity-cli',
+    // `agy update` ("Update CLI" in `agy help`, 1.5.18). The official installers place the binary at
+    // ~/.local/bin/agy (install.sh) and %LOCALAPPDATA%\agy\bin\agy.exe (install.ps1); agy's own
+    // background updater runs only from interactive agy, so Happier-only users need this path.
+    nativeUpdate: {
+      args: ['update'],
+      installPaths: ['.local/bin/agy', 'AppData/Local/agy/bin'],
+    },
   },
   fx: {
     id: 'fx',
@@ -572,14 +570,16 @@ export function resolveProviderCliNpmPackageName(spec: ProviderCliRuntimeSpec): 
 
 /**
  * Where "latest" comes from: the source the managed install owner would install
- * from, else the vendor's npm package. `null` means no verified latest source.
+ * from, else the vendor's npm package, else the vendor's GitHub releases. `null` means no
+ * verified latest source.
  */
 export function resolveProviderCliLatestVersionSource(spec: ProviderCliRuntimeSpec): ProviderCliLatestVersionSource | null {
   if (spec.managedInstall?.kind === 'github_release_binary') {
     return { kind: 'github_release', githubRepo: spec.managedInstall.githubRepo };
   }
   const packageName = resolveProviderCliNpmPackageName(spec);
-  return packageName ? { kind: 'npm', packageName } : null;
+  if (packageName) return { kind: 'npm', packageName };
+  return spec.githubReleaseRepo ? { kind: 'github_release', githubRepo: spec.githubReleaseRepo } : null;
 }
 
 export function getProviderCliBinaryNames(

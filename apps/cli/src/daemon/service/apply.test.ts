@@ -7,7 +7,8 @@ import { createTempDir, removeTempDir, withTempDir } from '@/testkit/fs/tempDir'
 
 const spawnSyncMock = vi.fn();
 
-vi.mock('node:child_process', () => ({
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...await importOriginal<typeof import('node:child_process')>(),
   spawnSync: spawnSyncMock,
 }));
 
@@ -82,6 +83,27 @@ describe('runDaemonServiceCommands', () => {
 
       await expect(applyDaemonServiceUninstallPlan(plan)).rejects.toThrow(/denied/i);
       expect(readFileSync(legacy, 'utf8')).toBe('legacy definition');
+    });
+  });
+
+  it('continues an uninstall past a failing step the plan tolerates', async () => {
+    await withTempDir('happier-uninstall-tolerated-', async (dir) => {
+      const { applyDaemonServiceUninstallPlan } = await import('./apply');
+      const definition = join(dir, 'daemon.service');
+      writeFileSync(definition, 'installed definition');
+      spawnSyncMock.mockImplementation((cmd: string) => (cmd === 'schtasks'
+        ? { status: 1, stdout: '', stderr: 'ERROR: There is no running instance of the task.' }
+        : { status: 0, stdout: '', stderr: '' }));
+
+      await applyDaemonServiceUninstallPlan({
+        platform: 'linux',
+        filesToRemove: [definition],
+        commands: [
+          { cmd: 'schtasks', args: ['/End', '/TN', 'Happier\\legacy'], ignoreFailure: true },
+          { cmd: 'systemctl', args: ['--user', 'daemon-reload'] },
+        ],
+      });
+      expect(existsSync(definition)).toBe(false);
     });
   });
 

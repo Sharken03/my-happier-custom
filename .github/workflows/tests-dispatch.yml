@@ -1,6 +1,11 @@
 name: CI — Tests (manual dispatch)
 
 on:
+  # Pull requests and pushes run the areas a change can affect. Once a night the newest dev
+  # commit runs everything, to catch what that selection missed. Database providers, stress and
+  # self-host installs already have their own schedules.
+  schedule:
+    - cron: "30 2 * * *"
   workflow_dispatch:
     inputs:
       profile:
@@ -13,15 +18,6 @@ on:
           - release
           - deep
           - custom
-      runner_pool:
-        description: "Runner pool — GitHub is the default; Blacksmith accelerates approved non-secret Linux test lanes"
-        required: true
-        default: github
-        type: choice
-        options:
-          - github
-          - blacksmith-linux-4vcpu
-          - blacksmith-linux-8vcpu
       custom_checks:
         description: "Custom — Comma-separated checks used only when profile=custom (ui,ui_e2e,wsrepl_lima,mobile_e2e_android,mobile_e2e_ios,shared_packages,server,cli,stack,typecheck,daemon_e2e,e2e_core,e2e_core_slow,server_db_contract,providers,stress,release_contracts,installers_smoke,binary_smoke,build_smoke,daemon_continuity,session_continuity,cli_update_continuity,release_assets_docker,self_host_systemd,self_host_launchd,self_host_schtasks,self_host_daemon,extended_db)"
         required: false
@@ -142,7 +138,7 @@ jobs:
       - name: Compute flags
         id: flags
         env:
-          PROFILE: ${{ inputs.profile }}
+          PROFILE: ${{ github.event_name == 'schedule' && 'nightly' || inputs.profile }}
           CUSTOM: ${{ inputs.custom_checks }}
           UI_E2E_SPECS: ${{ inputs.ui_e2e_specs }}
         run: node scripts/pipeline/checks/resolve-checks-plan.mjs --target hosted
@@ -199,10 +195,9 @@ jobs:
     secrets: inherit
     with:
       select_jobs_explicitly: true
-      runner_pool: ${{ inputs.runner_pool }}
       run_ui_e2e: ${{ needs.resolve.outputs.run_ui_e2e == 'true' }}
-      run_network_transfer: ${{ inputs.network_transfer || inputs.network_transfer_enforce }}
-      network_transfer_enforce: ${{ inputs.network_transfer_enforce }}
+      run_network_transfer: ${{ inputs.network_transfer || inputs.network_transfer_enforce || false }}
+      network_transfer_enforce: ${{ inputs.network_transfer_enforce || false }}
       ui_e2e_specs: ${{ needs.resolve.outputs.ui_e2e_specs }}
       run_mobile_e2e_android: ${{ needs.resolve.outputs.run_mobile_e2e_android == 'true' }}
       run_mobile_e2e_ios: ${{ needs.resolve.outputs.run_mobile_e2e_ios == 'true' }}

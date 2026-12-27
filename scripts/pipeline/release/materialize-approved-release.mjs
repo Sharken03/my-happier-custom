@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { planComponentVersion } from './bump-version.mjs';
 import { buildReleaseNotesBundle, RELEASE_NOTES_SOURCE_PATH } from './release-notes/project-release-notes.mjs';
+import { CHANGELOG_BUNDLE_PATH, renderChangelogBundle } from './release-notes/changelog-sections.mjs';
 import { resolveReleasePromotionIntent } from './validate-release-dispatch.mjs';
 
 const SHA = /^[0-9a-f]{40}$/u;
@@ -34,7 +35,8 @@ export function materializeApprovedRelease(packet, cwd = process.cwd()) {
   requireThat(inputs.dry_run === 'false', 'Intent must describe a real approved release.');
   buildReleaseNotesBundle(packet.notes.content, { releaseId: packet.releaseId, sourceSha: packet.baseSha, componentVersions: packet.versions });
 
-  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  // Tree listings and tracked files outgrow Node's 1 MiB default; Git output has no product limit here.
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: Infinity });
   const repoRoot = git('rev-parse', '--show-toplevel').trim();
   requireThat(resolve(cwd) === resolve(repoRoot), 'Materialization must run from the target repository root.');
   const head = git('rev-parse', 'HEAD').trim();
@@ -49,7 +51,10 @@ export function materializeApprovedRelease(packet, cwd = process.cwd()) {
     exists: (name) => basePaths.some((file) => file === name || file.startsWith(`${name}/`)),
     listDirectory: (name) => [...new Set(basePaths.filter((file) => file.startsWith(`${name}/`)).map((file) => file.slice(name.length + 1).split('/')[0]))],
   };
-  const changes = [{ path: RELEASE_NOTES_SOURCE_PATH, content: packet.notes.content }];
+  const changes = [
+    { path: RELEASE_NOTES_SOURCE_PATH, content: packet.notes.content },
+    { path: CHANGELOG_BUNDLE_PATH, content: renderChangelogBundle(packet.notes.content) },
+  ];
   for (const [component, version] of Object.entries(packet.versions)) {
     changes.push(...planComponentVersion({ repoRoot, component, version, source }).changes);
   }

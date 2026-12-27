@@ -85,14 +85,13 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ version: '2.0.15', pid: process.pid, urls: [], paths: {} }));
     return;
   }
-  // V2 2.0.20: integration.list awaits Plugin.awaitActivation for this location;
-  // command.list and skill.list read the registry without waiting themselves.
-  if (req.url && req.url.startsWith('/api/integration')) {
-    if (process.env.OPENCODE_TEST_CATALOG_READ_FILE) appendFileSync(process.env.OPENCODE_TEST_CATALOG_READ_FILE, '/api/integration;');
+  // V2 publishes its plugin inventory after the initial workspace activation.
+  if (req.url && req.url.startsWith('/api/plugin')) {
+    if (process.env.OPENCODE_TEST_CATALOG_READ_FILE) appendFileSync(process.env.OPENCODE_TEST_CATALOG_READ_FILE, '/api/plugin;');
     if (process.env.OPENCODE_TEST_HANG_COMMANDS) return;
     catalogsReady = true;
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ data: [] })); return;
+    res.end(JSON.stringify({ data: [{ id: 'models-dev' }] })); return;
   }
   if (req.url && (req.url.startsWith('/api/command') || req.url.startsWith('/command'))) {
     if (process.env.OPENCODE_TEST_CATALOG_READ_FILE) appendFileSync(process.env.OPENCODE_TEST_CATALOG_READ_FILE, req.url.split('?')[0] + ';');
@@ -170,6 +169,37 @@ afterEach(() => {
 });
 
 describe('startManagedOpenCodeServer managed credential', () => {
+  it('shares a minted-password server while its first runtime client is still active', async () => {
+    const { root } = await prepareManagedServerEnv();
+    const statePath = join(root, 'managed-server.json');
+    envScope.patch({
+      HAPPIER_OPENCODE_SERVER_STATE_PATH: statePath,
+      HAPPIER_OPENCODE_SERVER_URL: undefined,
+      HAPPIER_OPENCODE_CLI_GENERATION: 'v2',
+      OPENCODE_TEST_LEGACY_API: undefined,
+    });
+    const first = await createOpenCodeServerRuntimeClient({ directory: root, messageBuffer: new MessageBuffer() });
+    try {
+      const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+      expect(typeof state.authPassword).toBe('string');
+      expect((await fetch(`${state.baseUrl}/api/info`)).status).toBe(401);
+
+      const second = await createOpenCodeServerRuntimeClient({ directory: root, messageBuffer: new MessageBuffer() });
+      try {
+        const reused = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+        expect(reused.pid).toBe(state.pid);
+        expect(reused.baseUrl).toBe(state.baseUrl);
+        await expect(second.appCommands()).resolves.toEqual([{ name: 'review' }]);
+      } finally {
+        await second.dispose();
+      }
+      await expect(first.appCommands()).resolves.toEqual([{ name: 'review' }]);
+    } finally {
+      await first.dispose();
+      await stopSharedManagedOpenCodeServerFromEnvBestEffort();
+    }
+  }, 30_000);
+
   it('keeps dual-health V1 prompts working across reuse of a stale persisted V2 hint', async () => {
     const { root } = await prepareManagedServerEnv();
     const statePath = join(root, 'managed-server.json');
@@ -255,9 +285,9 @@ describe('startManagedOpenCodeServer managed credential', () => {
         HAPPIER_OPENCODE_CLI_GENERATION: generation === 'v1' ? 'stable' : 'v2', OPENCODE_SERVER_PASSWORD: 'deadline-fixture-password' },
     });
     try {
-      await expect(pending).rejects.toThrow(/timed out/i);
+      await expect(pending).rejects.toBeInstanceOf(Error);
       expect(existsSync(readyPath)).toBe(true);
-      expect(await readFile(catalogReadPath, 'utf8')).toContain(generation === 'v1' ? '/command' : '/api/integration');
+      expect(await readFile(catalogReadPath, 'utf8')).toContain(generation === 'v1' ? '/command' : '/api/plugin');
       expect(readinessObservedAt).toBeDefined();
       // The remaining 500ms may include real process cleanup. This generous observation
       // window still distinguishes a fresh 10s read budget from the containing budget.

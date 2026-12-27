@@ -1,10 +1,5 @@
-import { buildSessionTranscriptRenderSignature } from '@/sync/domains/session/transcriptRenderSignature';
-import type { Session } from '@/sync/domains/state/storageTypes';
+import { areSessionsTranscriptRenderEqual } from '@/sync/domains/session/transcriptRenderSignature';
 import type { ChatListProps } from '@/components/sessions/transcript/chatListTypes';
-
-function areChatListSessionRelevantPropsEqual(left: Session, right: Session): boolean {
-    return buildSessionTranscriptRenderSignature(left) === buildSessionTranscriptRenderSignature(right);
-}
 
 function areChatListNonSessionPropsEqual(left: ChatListProps, right: ChatListProps): boolean {
     return left.bottomNotice === right.bottomNotice
@@ -25,5 +20,5 @@ function areChatListNonSessionPropsEqual(left: ChatListProps, right: ChatListPro
 export function areChatListPropsEqual(left: ChatListProps, right: ChatListProps): boolean {
     if (!areChatListNonSessionPropsEqual(left, right)) return false;
     if (left.session === right.session) return true;
-    return areChatListSessionRelevantPropsEqual(left.session, right.session);
+    return areSessionsTranscriptRenderEqual(left.session, right.session);
 }

@@ -33,6 +33,7 @@ import { NotificationsSettingsV1Schema } from '@happier-dev/protocol';
 import { useTrackScreens } from '@/track/useTrackScreens';
 import { RealtimeProvider } from '@/realtime/RealtimeProvider';
 import { FaviconPermissionIndicator } from '@/components/web/FaviconPermissionIndicator';
+import { SessionDocumentTitle } from '@/components/web/SessionDocumentTitle';
 import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
 import { StatusBarProvider } from '@/components/ui/layout/StatusBarProvider';
 import { ThemeProfileRuntimeSync } from '@/theme/profiles/ThemeProfileRuntimeSync';
@@ -514,6 +515,11 @@ async function loadFonts() {
             'Inter-Italic': require('@/assets/fonts/Inter-Italic.ttf'),
             'Inter-SemiBold': require('@/assets/fonts/Inter-SemiBold.ttf'),
 
+            // DM Sans family (chat font option)
+            'DMSans-Regular': require('@/assets/fonts/DMSans-Regular.ttf'),
+            'DMSans-Italic': require('@/assets/fonts/DMSans-Italic.ttf'),
+            'DMSans-SemiBold': require('@/assets/fonts/DMSans-SemiBold.ttf'),
+
             // IBM Plex Mono family
             'IBMPlexMono-Regular': require('@/assets/fonts/IBMPlexMono-Regular.ttf'),
             'IBMPlexMono-Italic': require('@/assets/fonts/IBMPlexMono-Italic.ttf'),
@@ -746,7 +752,9 @@ function AppBoot(props: {
     );
     if (tracking) {
         providers = (
-            <PostHogProvider client={tracking}>
+            // autocapture off: its default navigation tracker sends a second, unsanitized $screen
+            // for every route change; useTrackScreens is the one screen producer.
+            <PostHogProvider client={tracking} autocapture={false}>
                 <SettingsAnalyticsRuntime />
                 {providers}
             </PostHogProvider>
@@ -782,6 +790,9 @@ function RootAppShell(props: Readonly<{
 
     const shellContent = (
         <View style={{ flex: 1, position: 'relative' }}>
+            {Platform.OS === 'web' && !props.isDesktopPetOverlayWindow
+                ? <SessionDocumentTitle enabled={auth.isAuthenticated} />
+                : null}
             <ActionOperationRuntime enabled={auth.isAuthenticated && !props.isDesktopPetOverlayWindow} />
             <UpdateFactsBackgroundRuntime enabled={auth.isAuthenticated && !props.isDesktopPetOverlayWindow} />
             {/*

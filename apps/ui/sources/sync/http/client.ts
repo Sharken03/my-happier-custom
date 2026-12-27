@@ -23,6 +23,22 @@ import { isLoopbackHostname } from '@/sync/domains/server/url/serverUrlClassific
 
 export { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
+/**
+ * The saved sign-in holds the Account's encryption key, so only the Home's own verdict on the
+ * token may remove it. A Home also answers 401 for its internal faults, and so can a proxy.
+ * Homes before 0.2 send the same error text without a code.
+ */
+async function isSignInRejection(response: Response): Promise<boolean> {
+    try {
+        const body: unknown = await response.clone().json();
+        if (typeof body !== 'object' || body === null) return false;
+        const { code, error } = body as { code?: unknown; error?: unknown };
+        return code === 'invalid-token' || code === 'account-not-found' || error === 'Invalid token';
+    } catch {
+        return false;
+    }
+}
+
 export class StaleServerGenerationError extends Error {
     constructor() {
         super('Ignored response from a stale server generation');
@@ -67,11 +83,13 @@ type ServerFetchOptions = Readonly<{
     recoveryRead?: 'paged' | 'unbounded' | false;
     includeAuth?: boolean;
     /**
-     * When `none`, perform a single direct `runtimeFetch` attempt and skip reachability gating and
-     * endpoint supervision. This is used by higher-level sync loops that implement their own
+     * When `none`, perform a single direct `runtimeFetch` attempt without endpoint supervision.
+     * Reachability gating is skipped by default. This is used by higher-level sync loops that implement their own
      * orchestration/backoff and must not get stuck behind nested connectivity supervisors.
      */
     retry?: 'default' | 'none';
+    /** One-use writes can wait for reachability before their single dispatch. */
+    waitForReachability?: boolean;
     /**
      * Per-request upper bound (ms) after which the request is aborted with a retryable
      * `ServerFetchWriteTimeoutError`. Requests are unbounded when omitted; the operation
@@ -434,7 +452,7 @@ export async function serverFetch<T>(
     try {
         for (let attempt = 0; attempt < 2; attempt += 1) {
             try {
-                if (isActiveOrigin && retryMode !== 'none') {
+                if (isActiveOrigin && (retryMode !== 'none' || options.waitForReachability)) {
                     const tokenForReachability =
                         usedToken
                         ?? peekServerReachabilityToken(snapshot.serverUrl)
@@ -501,7 +519,7 @@ export async function serverFetch<T>(
 
             await observeUiClientUpgradeRequiredResponse(response);
 
-            if (!usedToken || response.status !== 401 || !isActiveOrigin) {
+            if (!usedToken || response.status !== 401 || !isActiveOrigin || !await isSignInRejection(response)) {
                 break;
             }
 

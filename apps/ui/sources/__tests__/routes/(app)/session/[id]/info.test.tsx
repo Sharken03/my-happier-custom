@@ -267,6 +267,8 @@ vi.mock('@/sync/ops', async (importOriginal) => {
         sessionArchiveWithServerScope: sessionArchiveSpy,
         sessionDelete: actual.sessionDelete,
         sessionDeleteWithServerScope: actual.sessionDeleteWithServerScope,
+        // A machine RPC after a delete; the daemon keeps the chat folder here.
+        machineCleanupDeletedChatFolder: async () => ({ success: true, removed: false }),
         sessionRename: vi.fn(),
         sessionSetManualReadStateWithServerScope: sessionReadStateSpy,
         sessionStop: sessionStopSpy,
@@ -1731,6 +1733,7 @@ describe('/session/[id]/info', () => {
         expect(copyDebugItem).toBeTruthy();
         expect(copyDebugItem?.props.onPress).toBeUndefined();
         expect(copyDebugItem?.props.copy).toBe([
+            'Session name: name',
             'Happier session ID: session-1',
             'agentInput.agent.codex session ID: codex-session-1',
             'Happier logs: /tmp/.happier/logs/session.log',

@@ -5,6 +5,7 @@ import { TERMINAL_INPUT_QUIET_PERIOD_MS } from '@/agent/runtime/terminal/injecti
 
 import type { EnhancedMode } from '../loop';
 import type { RawJSONLines } from '../types';
+import { readClaudeUserMessageText } from '../utils/readClaudeUserMessageText';
 import type { ClaudeUnifiedTerminalSessionOptions } from './runClaudeUnifiedTerminalSession';
 import {
   createClaudeUnifiedPromptEchoSuppressor,
@@ -70,7 +71,6 @@ export type ClaudeUnifiedTerminalSessionBinding<Mode extends EnhancedMode = Enha
   recordProviderStartupBlocked(): Promise<boolean>;
   recordProviderStartupReady(): Promise<void>;
   recordPromptTurnProgress(): Promise<void>;
-  recordPromptTurnCompleted(): Promise<void>;
   recordPromptTurnCancelled(): Promise<void>;
   recordPromptTurnFailed(): Promise<void>;
   notePromptTurnTerminal(): void;
@@ -138,9 +138,9 @@ export function bindClaudeUnifiedTerminalSession<Mode extends EnhancedMode = Enh
   }
 
   function consumePendingSteerEcho(message: RawJSONLines): boolean {
-    if (pendingSteerEchoes.length === 0 || message.type !== 'user') return false;
-    const content = message.message?.content;
-    if (typeof content !== 'string') return false;
+    if (pendingSteerEchoes.length === 0) return false;
+    const content = readClaudeUserMessageText(message);
+    if (content === null) return false;
     const normalizedContent = normalizeClaudeUnifiedPromptIdentityText(content);
     if (normalizedContent.length === 0) return false;
     const referenceMs = nowMs();
@@ -417,7 +417,6 @@ export function bindClaudeUnifiedTerminalSession<Mode extends EnhancedMode = Enh
     recordProviderStartupBlocked,
     recordProviderStartupReady,
     recordPromptTurnProgress,
-    recordPromptTurnCompleted,
     recordPromptTurnCancelled,
     recordPromptTurnFailed,
     notePromptTurnTerminal,

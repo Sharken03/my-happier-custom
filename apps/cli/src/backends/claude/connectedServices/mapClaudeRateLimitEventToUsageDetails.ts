@@ -498,12 +498,16 @@ function markSidechainSourcedUsageDetails(
   return { ...details, sourcedFromSidechain: true };
 }
 
+function readClaudeProviderObservationTime(event: unknown): Pick<NormalizedProviderUsageLimitDetailsV1, 'providerObservedAtMs'> {
+  const providerObservedAtMs = readClaudeJsonlTimestampMs(event);
+  return providerObservedAtMs === null ? {} : { providerObservedAtMs };
+}
+
 /** Availability telemetry does not establish that the parent operation failed. */
 export function mapClaudeProviderFailureToUsageDetails(event: unknown): NormalizedProviderUsageLimitDetailsV1 | null {
   if (!isRecord(event) || isClaudeSidechainRuntimeEvidence(event)) return null;
   const details = mapSyntheticClaudeApiErrorToUsageDetails(event);
-  const providerObservedAtMs = readClaudeJsonlTimestampMs(event);
-  return details && providerObservedAtMs !== null ? { ...details, providerObservedAtMs } : details;
+  return details ? { ...details, ...readClaudeProviderObservationTime(event) } : null;
 }
 
 export function mapClaudeRateLimitEventToUsageDetails(event: unknown): NormalizedProviderUsageLimitDetailsV1 | null {
@@ -534,7 +538,7 @@ export function mapClaudeRateLimitEventToUsageDetails(event: unknown): Normalize
 
   return markSidechainSourcedUsageDetails(record, {
     v: 1,
-    ...(readClaudeJsonlTimestampMs(record) !== null ? { providerObservedAtMs: readClaudeJsonlTimestampMs(record)! } : {}),
+    ...readClaudeProviderObservationTime(record),
     resetAtMs: declaredResetAtMs ?? fallbackTiming?.resetAtMs ?? null,
     retryAfterMs: fallbackTiming?.retryAfterMs ?? null,
     // RD-CLD-5: the rejection is authoritative usage-limit evidence — the surfaced meter's
@@ -544,7 +548,7 @@ export function mapClaudeRateLimitEventToUsageDetails(event: unknown): Normalize
     recoverability: 'wait',
     ...(rateLimitType ? { providerLimitId: rateLimitType } : {}),
     planType: null,
-    utilization: readUtilization(info.utilization),
+    utilization: readUtilizationPercent(info.utilization),
     overage: overageStatusRaw === undefined && overageResetAtMs === null && overageDisabledReason === null
       ? null
       : {
@@ -570,9 +574,11 @@ function buildPassiveQuotaEvidence(input: Readonly<{
   providerLimitId: string | null;
   utilization: number;
   resetAtMs: number | null;
-}>): NormalizedProviderUsageLimitDetailsV1 {
+  overage: NormalizedProviderUsageLimitDetailsV1['overage'];
+}>, observationTime: Pick<NormalizedProviderUsageLimitDetailsV1, 'providerObservedAtMs'>): NormalizedProviderUsageLimitDetailsV1 {
   return {
     v: 1,
+    ...observationTime,
     resetAtMs: input.resetAtMs,
     retryAfterMs: null,
     quotaScope: 'account',
@@ -580,9 +586,21 @@ function buildPassiveQuotaEvidence(input: Readonly<{
     ...(input.providerLimitId ? { providerLimitId: input.providerLimitId } : {}),
     planType: null,
     utilization: input.utilization,
-    overage: null,
+    overage: input.overage,
     action: null,
     connectedService: null,
+  };
+}
+
+/** Claude extra usage ("overage") facts the event reports; null when it reports none. */
+function readClaudeRateLimitOverage(info: Record<string, unknown>): NormalizedProviderUsageLimitDetailsV1['overage'] {
+  const overageStatusRaw = info.overageStatus ?? info.overage_status;
+  if (overageStatusRaw === undefined || overageStatusRaw === null) return null;
+  const disabledReason = readString(info.overageDisabledReason ?? info.overage_disabled_reason);
+  return {
+    status: normalizeOverageStatus(overageStatusRaw),
+    resetAtMs: readTimestampMs(info.overageResetsAt ?? info.overage_resets_at),
+    ...(disabledReason ? { disabledReason } : {}),
   };
 }
 
@@ -598,6 +616,8 @@ export function readClaudeRateLimitEventWindows(event: unknown): readonly Normal
   const info = isRecord(record.rate_limit_info) ? record.rate_limit_info : null;
   if (!info) return [];
 
+  const observationTime = readClaudeProviderObservationTime(record);
+  const overage = readClaudeRateLimitOverage(info);
   const unifiedWindows = isRecord(info.unifiedWindows) ? info.unifiedWindows : {};
   const windowEvidence = Object.entries(unifiedWindows).flatMap(([windowId, window]) => {
     if (!isRecord(window)) return [];
@@ -607,7 +627,8 @@ export function readClaudeRateLimitEventWindows(event: unknown): readonly Normal
       providerLimitId: windowId,
       utilization,
       resetAtMs: readTimestampMs(window.resetsAt),
-    })];
+      overage,
+    }, observationTime)];
   });
   if (windowEvidence.length > 0) return windowEvidence;
 
@@ -617,7 +638,8 @@ export function readClaudeRateLimitEventWindows(event: unknown): readonly Normal
     providerLimitId: readString(info.rateLimitType ?? info.rate_limit_type),
     utilization,
     resetAtMs: readTimestampMs(info.resetsAt ?? info.resets_at),
-  })];
+    overage,
+  }, observationTime)];
 }
 
 /** Availability is quota evidence even when an optional allowance is rejected. */
@@ -625,7 +647,7 @@ export function mapClaudeRateLimitEventToQuotaEvidence(event: unknown): readonly
   const record = isRecord(event) ? event : null;
   if (record && record.type !== 'rate_limit_event' && isClaudeSidechainRuntimeEvidence(record)) {
     const details = mapSyntheticClaudeApiErrorToUsageDetails(record);
-    return details ? [{ ...details, sourcedFromSidechain: true }] : [];
+    return details ? [{ ...details, ...readClaudeProviderObservationTime(record), sourcedFromSidechain: true }] : [];
   }
   const info = isRecord(record?.rate_limit_info) ? record.rate_limit_info : null;
   const status = readString(info?.status);

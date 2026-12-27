@@ -1,26 +1,30 @@
 import type { ReducerMessage, ReducerState } from '../reducer';
 import { normalizeTranscriptBlockIndex, normalizeTranscriptSeq } from '../../domains/messages/transcriptOrdering';
 
+import { isTranscriptMergeTraceEnabled, traceTranscriptMerge } from '../../domains/session/realtime/transcriptMergeTrace';
 import { readStreamSegmentMetaV1 } from './streamSegmentMeta';
 
-function shouldApplyStreamSegmentSnapshotUpdate(args: Readonly<{
-    prev: ReducerMessage;
-    nextText: string;
-    nextMeta: unknown;
-    nextSeq: number | null;
-}>): boolean {
-    const prevSeq = normalizeTranscriptSeq(args.prev.seq);
-    if (prevSeq !== null && args.nextSeq !== null && args.nextSeq < prevSeq) {
+function shouldApplyStreamSegmentSnapshotContent(
+    prev: ReducerMessage,
+    nextMeta: ReducerMessage['meta'],
+    nextIsDurable: boolean,
+): boolean {
+    const previous = readStreamSegmentMetaV1(prev.meta);
+    const incoming = readStreamSegmentMetaV1(nextMeta);
+    const prevTerminal = previous?.segmentState === 'complete' || previous?.segmentState === 'interrupted';
+    const nextTerminal = incoming?.segmentState === 'complete' || incoming?.segmentState === 'interrupted';
+
+    if (prevTerminal && (!nextTerminal || (prev.seq !== null && !nextIsDurable))) {
         return false;
     }
-
-    const prevUpdatedAtMs = readStreamSegmentMetaV1(args.prev.meta)?.updatedAtMs ?? null;
-    const nextUpdatedAtMs = readStreamSegmentMetaV1(args.nextMeta)?.updatedAtMs ?? null;
-    if (prevUpdatedAtMs !== null && nextUpdatedAtMs !== null && nextUpdatedAtMs < prevUpdatedAtMs) {
-        return false;
+    // Completion from storage supersedes a streaming preview, even if a live frame has a later timestamp.
+    if (nextIsDurable && nextTerminal && (!prevTerminal || prev.seq === null)) {
+        return true;
     }
 
-    return true;
+    const prevUpdatedAtMs = previous?.updatedAtMs ?? null;
+    const nextUpdatedAtMs = incoming?.updatedAtMs ?? null;
+    return prevUpdatedAtMs === null || nextUpdatedAtMs === null || nextUpdatedAtMs >= prevUpdatedAtMs;
 }
 
 export function upsertStreamSegmentSnapshotMessage(args: Readonly<{
@@ -33,10 +37,34 @@ export function upsertStreamSegmentSnapshotMessage(args: Readonly<{
     transcriptBlockIndex?: number | null;
     isThinking: boolean;
     text: string;
-    meta: unknown;
+    meta: ReducerMessage['meta'];
     markChanged: (messageId: string) => void;
     onCreate?: (message: ReducerMessage) => void;
 }>): Readonly<{ messageId: string | null; didCreate: boolean; accepted: boolean }> {
+    const trace = (decision: string, prev: ReducerMessage | null) => {
+        if (!isTranscriptMergeTraceEnabled()) return;
+        const nextSegment = readStreamSegmentMetaV1(args.meta);
+        // Streaming applies arrive per delta; trace only those that shorten the text.
+        const prevLen = typeof prev?.text === 'string' ? prev.text.length : null;
+        if (
+            decision === 'apply'
+            && nextSegment?.segmentState === 'streaming'
+            && (prevLen === null || args.text.length >= prevLen)
+        ) return;
+        traceTranscriptMerge('segment-upsert', () => ({
+            decision,
+            localId: args.localId,
+            realID: args.realID,
+            prevSeq: prev?.seq ?? null,
+            nextSeq: normalizeTranscriptSeq(args.seq),
+            prevLen,
+            nextLen: args.text.length,
+            prevUpdatedAtMs: readStreamSegmentMetaV1(prev?.meta)?.updatedAtMs ?? null,
+            nextUpdatedAtMs: nextSegment?.updatedAtMs ?? null,
+            prevState: readStreamSegmentMetaV1(prev?.meta)?.segmentState ?? null,
+            nextState: nextSegment?.segmentState ?? null,
+        }));
+    };
     const existingId = args.state.localIds.get(args.localId) ?? null;
     const nextText = args.text;
     const nextSeq = normalizeTranscriptSeq(args.seq);
@@ -45,30 +73,39 @@ export function upsertStreamSegmentSnapshotMessage(args: Readonly<{
     if (existingId) {
         const prev = args.state.messages.get(existingId) ?? null;
         if (!prev || prev.role !== 'agent' || Boolean(prev.isThinking) !== args.isThinking) {
+            trace('reject-kind', prev);
             return { messageId: null, didCreate: false, accepted: false };
         }
-        if (!shouldApplyStreamSegmentSnapshotUpdate({ prev, nextText, nextMeta: args.meta, nextSeq })) {
+        const prevSeq = normalizeTranscriptSeq(prev.seq);
+        if (prevSeq !== null && nextSeq !== null && nextSeq < prevSeq) {
+            trace('reject-stale', prev);
             return { messageId: existingId, didCreate: false, accepted: false };
         }
 
-        const hasChanges = prev.text !== nextText || prev.meta !== args.meta;
-        const shouldApplyBlockIndex =
-            prev.transcriptBlockIndex == null
-            && nextBlockIndex !== null;
-        if (hasChanges || shouldApplyBlockIndex) {
+        const applyContent = shouldApplyStreamSegmentSnapshotContent(prev, args.meta, nextSeq !== null);
+        // A checkpoint can establish the server identity while newer live text is still displayed.
+        const applySequence = nextSeq !== null && (prevSeq === null || (applyContent && nextSeq > prevSeq));
+        const applyBlockIndex = (applyContent || applySequence) && prev.transcriptBlockIndex == null && nextBlockIndex !== null;
+        trace(applyContent ? 'apply' : applySequence ? 'reject-stale-adopt-seq' : 'reject-stale', prev);
+        const contentChanged = applyContent && (prev.text !== nextText || prev.meta !== args.meta);
+        if (contentChanged) {
             prev.text = nextText;
-            if (nextSeq !== null && (prev.seq === null || nextSeq > prev.seq)) {
-                prev.seq = nextSeq;
-            }
-            if (shouldApplyBlockIndex) {
-                prev.transcriptBlockIndex = nextBlockIndex;
-            }
-            prev.meta = args.meta as any;
+            prev.meta = args.meta;
+        }
+        if (applySequence) {
+            prev.seq = nextSeq;
+            prev.realID = args.realID;
+        }
+        if (applyBlockIndex) {
+            prev.transcriptBlockIndex = nextBlockIndex;
+        }
+        if (contentChanged || applySequence || applyBlockIndex) {
             args.markChanged(existingId);
         }
-        return { messageId: existingId, didCreate: false, accepted: true };
+        return { messageId: existingId, didCreate: false, accepted: applyContent };
     }
 
+    trace('create', null);
     const mid = args.allocateId();
     const message: ReducerMessage = {
         id: mid,
@@ -82,7 +119,7 @@ export function upsertStreamSegmentSnapshotMessage(args: Readonly<{
         isThinking: args.isThinking,
         tool: null,
         event: null,
-        meta: args.meta as any,
+        meta: args.meta,
     };
     args.state.messages.set(mid, message);
     args.state.localIds.set(args.localId, mid);

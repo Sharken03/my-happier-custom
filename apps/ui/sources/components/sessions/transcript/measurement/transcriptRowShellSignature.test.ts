@@ -36,6 +36,19 @@ describe('resolveTranscriptItemActiveThinkingMessageId', () => {
         expect(resolveTranscriptItemActiveThinkingMessageId(messageItem('thinking-1'), null)).toBeNull();
     });
 
+    it('maps an active grouped thinking message back to the representative row message', () => {
+        const item: TranscriptRowShellItem = {
+            kind: 'message',
+            id: 'thinking-1',
+            messageId: 'thinking-1',
+            createdAt: 1,
+            seq: 1,
+            thinkingGroupMessageIds: ['thinking-1', 'thinking-2'],
+        };
+
+        expect(resolveTranscriptItemActiveThinkingMessageId(item, 'thinking-2')).toBe('thinking-1');
+    });
+
     it('recognizes active thinking messages nested inside turn rows', () => {
         const turn: TranscriptTurn = {
             id: 'turn-1',
@@ -149,6 +162,7 @@ describe('buildTranscriptRowShellSignature', () => {
         activeThinkingMessageId?: string | null;
         latestCommittedActivityKey?: string | null;
         sessionActive?: boolean;
+        answeredSuggestedReplyMessageIds?: ReadonlySet<string>;
     }>) {
         return buildTranscriptRowShellSignature({
             activeThinkingMessageId: params.activeThinkingMessageId ?? null,
@@ -161,12 +175,34 @@ describe('buildTranscriptRowShellSignature', () => {
             latestCommittedActivityKey: params.latestCommittedActivityKey ?? null,
             // No `action-draft` row in this file, so the resolver is never called.
             resolveActionDraftFieldOptions: () => [],
+            resolveSuggestedRepliesAnswered: (message) => params.answeredSuggestedReplyMessageIds?.has(message.id) === true,
             resolveThinkingExpanded: () => false,
             sessionActive: params.sessionActive ?? false,
             widthBucket: 'w:400',
             fontScaleKey: 'fs:1',
         });
     }
+
+    it('separates the height of an agent reply whose suggested replies were answered', () => {
+        const agent = {
+            kind: 'agent-text', id: 'agent-1', localId: null, createdAt: 1, seq: 1,
+            text: 'Which direction?\n\n<options>\n<option>Run</option>\n</options>',
+        };
+        const turn: TranscriptTurn = {
+            id: 'turn-1',
+            userMessageId: null,
+            content: [{ kind: 'message', messageId: 'agent-1' }],
+        };
+        for (const item of [messageItem('agent-1'), turnItem(turn)]) {
+            const shown = buildSignature({ item, messagesById: { 'agent-1': agent } });
+            const answered = buildSignature({
+                item,
+                messagesById: { 'agent-1': agent },
+                answeredSuggestedReplyMessageIds: new Set(['agent-1']),
+            });
+            expect(buildTranscriptItemHeightSignatureKey(answered)).not.toBe(buildTranscriptItemHeightSignatureKey(shown));
+        }
+    });
 
     it('keeps collapsed large tool groups stable when hidden completed tool details change', () => {
         const toolMessageIds = Array.from({ length: 20 }, (_, index) => `tool-${index + 1}`);
@@ -269,7 +305,7 @@ describe('buildTranscriptRowShellSignature', () => {
             };
         }
 
-        function toolUnitItem(toolMessageId: string, expanded = false): TranscriptRowShellItem {
+        function toolUnitItem(toolMessageId: string, expanded = false, listRow = false): TranscriptRowShellItem {
             return {
                 kind: 'tool-group-tool',
                 id: `${groupId}#tool:${toolMessageId}`,
@@ -279,6 +315,7 @@ describe('buildTranscriptRowShellSignature', () => {
                 expanded,
                 createdAt: 1,
                 seq: null,
+                ...(listRow ? { listRow: true as const } : {}),
             };
         }
 
@@ -327,20 +364,34 @@ describe('buildTranscriptRowShellSignature', () => {
             expect(after.rowState).toBe('stable');
         });
 
-        it('invalidates the header signature on count and status-summary changes', () => {
+        it('does not share a stored height between a list row and an inline row of the same call', () => {
+            const inline = buildSignature({ item: toolUnitItem('tool-2', true), messagesById });
+            const list = buildSignature({ item: toolUnitItem('tool-2', true, true), messagesById });
+
+            expect(buildTranscriptItemHeightSignatureKey(list)).not.toBe(buildTranscriptItemHeightSignatureKey(inline));
+        });
+
+        /**
+         * The header is one line (the summary has `numberOfLines={1}`) with a fixed-width status slot,
+         * so neither the number of calls nor the group status changes its height. With them in the
+         * size version every new call dropped the measured height three times (count, running,
+         * completed) and re-placed the row from its estimate: on Android that is 44 px against a
+         * painted 48 px, so the transcript moved 4 px and back on each call.
+         */
+        it('keeps the measured height of the header row when a call is added or the status flips', () => {
             const base = buildSignature({ item: headerItem(), messagesById });
 
             const grown = buildSignature({
                 item: headerItem({ toolMessageIds: [...toolMessageIds, 'tool-4'] }),
                 messagesById: { ...messagesById, 'tool-4': toolMessage('tool-4') },
             });
-            expect(grown.structuralKey).not.toBe(base.structuralKey);
+            expect(buildTranscriptItemHeightSignatureKey(grown)).toBe(buildTranscriptItemHeightSignatureKey(base));
 
             const running = buildSignature({
                 item: headerItem(),
                 messagesById: { ...messagesById, 'tool-2': runningToolMessage('tool-2') },
             });
-            expect(running.structuralKey).not.toBe(base.structuralKey);
+            expect(buildTranscriptItemHeightSignatureKey(running)).toBe(buildTranscriptItemHeightSignatureKey(base));
         });
 
         /**
@@ -707,6 +758,61 @@ describe('buildTranscriptRowShellSignature', () => {
             });
 
             expect(signature.rowState).toBe('stable');
+        });
+
+        it('invalidates a grouped thinking row when any grouped message revision changes', () => {
+            const item: TranscriptRowShellItem = {
+                kind: 'message',
+                id: 'thinking-1',
+                messageId: 'thinking-1',
+                createdAt: 1,
+                seq: 1,
+                thinkingGroupMessageIds: ['thinking-1', 'thinking-2'],
+            };
+            const messagesById = {
+                'thinking-1': thinkingMessage('thinking-1'),
+                'thinking-2': thinkingMessage('thinking-2'),
+            };
+
+            const before = buildSignature({
+                item,
+                messagesById,
+                revisionsById: { 'thinking-1': 1, 'thinking-2': 1 },
+                activeThinkingMessageId: null,
+                sessionActive: false,
+            });
+            const after = buildSignature({
+                item,
+                messagesById,
+                revisionsById: { 'thinking-1': 1, 'thinking-2': 2 },
+                activeThinkingMessageId: null,
+                sessionActive: false,
+            });
+
+            expect(after.structuralKey).not.toBe(before.structuralKey);
+        });
+
+        it.each([null, 'thinking-2'])('keeps grouped tail measurements while the second thought streams (pulse %s)', (activeThinkingMessageId) => {
+            const item: TranscriptRowShellItem = {
+                kind: 'message',
+                id: 'thinking-1',
+                messageId: 'thinking-1',
+                createdAt: 1,
+                seq: 1,
+                thinkingGroupMessageIds: ['thinking-1', 'thinking-2'],
+            };
+            const messagesById = {
+                'thinking-1': thinkingMessage('thinking-1'),
+                'thinking-2': thinkingMessage('thinking-2'),
+            };
+            const build = (revision: number) => buildSignature({
+                item, messagesById, activeThinkingMessageId,
+                revisionsById: { 'thinking-1': 1, 'thinking-2': revision },
+                latestCommittedActivityKey: 'thinking-2',
+                sessionActive: true,
+            });
+            expect(build(1).rowState).toBe('thinking');
+            expect(build(2).structuralKey).toBe(build(1).structuralKey);
         });
 
         it('keeps the ACTIVE thinking block growing-classified', () => {

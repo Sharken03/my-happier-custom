@@ -26,6 +26,7 @@ import {
     type ScmDefaultBranchPushPolicy,
     type ScmHostingProvider,
     type ScmPullRequestSummary,
+    type ScmWorkingSnapshot as ProtocolScmWorkingSnapshot,
 } from "@happier-dev/protocol";
 
 //
@@ -127,6 +128,8 @@ const MetadataObjectSchema = z.object({
             description: z.string().optional(),
             contextWindowTokens: z.number().int().positive().optional(),
             extendedContextModelId: z.string().optional(),
+            costInputPerMTok: z.number().finite().nonnegative().optional(),
+            costOutputPerMTok: z.number().finite().nonnegative().optional(),
             modelOptions: z.array(z.object({
                 id: z.string(),
                 name: z.string(),
@@ -153,6 +156,8 @@ const MetadataObjectSchema = z.object({
             description: z.string().optional(),
             contextWindowTokens: z.number().int().positive().optional(),
             extendedContextModelId: z.string().optional(),
+            costInputPerMTok: z.number().finite().nonnegative().optional(),
+            costOutputPerMTok: z.number().finite().nonnegative().optional(),
             modelOptions: z.array(z.object({
                 id: z.string(),
                 name: z.string(),
@@ -240,6 +245,7 @@ const MetadataObjectSchema = z.object({
     sessionLogPath: z.string().optional(), // Session-specific CLI log file path
     terminal: createSessionTerminalMetadataSchema(z).optional(),
     flavor: z.string().nullish(), // Session flavor/variant identifier
+    directTranscriptPendingV1: z.literal(true).optional().catch(undefined),
     // Published by happy-cli so the app can seed permission state even before there are messages.
     permissionMode: createSessionPermissionModeSchema(z).optional(),
     permissionModeUpdatedAt: z.number().optional(),
@@ -447,6 +453,7 @@ export interface Session {
      * Optional for mixed-version safety with older servers.
      */
     archivedAt?: number | null,
+    cloudCopyLeftAt?: number | null,
     /**
      * Server-side pending queue (V2) summary fields.
      * Optional for mixed-version safety with older servers.
@@ -532,6 +539,8 @@ export interface PendingMessage {
     updatedAt: number;
     source?: 'local_outbound' | 'server_pending';
     deliveryStatus?: 'queued' | 'accepted';
+    /** Runtime RPC confirmed this direct projection was durably admitted to server Pending. */
+    runtimePendingAdmissionScope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope;
     /** Exact durable-outbox authority for local outbound rows; never inferred from the active server. */
     pendingOutboxScope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope;
     /** Durable local outbox operation; `cancel` must never be presented or retried as a send. */
@@ -599,6 +608,8 @@ export const MachineMetadataSchema = z.object({
     windowsRemoteSessionConsole: z.enum(['hidden', 'visible']).optional(),
     daemonTerminalSessionAttachSupported: z.boolean().optional(),
     daemonSessionGoalControlsSupported: z.boolean().optional(),
+    // Where new chats on this machine get their own folder (the daemon's HAPPIER_CHATS_DIR).
+    chatsDir: z.string().optional(),
     // Daemon status fields
     daemonLastKnownStatus: z.enum(['running', 'shutting-down']).optional(),
     daemonLastKnownPid: z.number().optional(),
@@ -793,6 +804,8 @@ export interface ScmWorkingSnapshot {
     pullRequest?: ScmPullRequestSummary | null;
     hasConflicts: boolean;
     entries: ScmWorkingEntry[];
+    /** Absent = complete. Read through `scmSnapshotEntriesAreComplete`. */
+    entriesPresentation?: ProtocolScmWorkingSnapshot['entriesPresentation'];
     totals: {
         isComplete?: boolean;
         includedFiles: number;
@@ -802,5 +815,7 @@ export interface ScmWorkingSnapshot {
         includedRemoved: number;
         pendingAdded: number;
         pendingRemoved: number;
+        /** Full-set changed-file count; read through `readScmSnapshotChangedFileCount`. */
+        changedFiles?: number;
     };
 }

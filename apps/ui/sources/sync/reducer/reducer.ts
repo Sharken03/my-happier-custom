@@ -124,14 +124,18 @@ import { runMessageToEventConversion } from "./phases/messageToEventConversion";
 import { runAgentStatePermissionsPhase } from "./phases/agentStatePermissions";
 import { runUserAndTextPhase } from "./phases/userAndText";
 import { runToolCallsPhase } from "./phases/toolCalls";
-import { runToolResultsPhase } from "./phases/toolResults";
+import { runToolResultsPhase, resolveSidechainParentMessageId } from "./phases/toolResults";
 import { runSidechainsPhase } from "./phases/sidechains";
 import { runModeSwitchEventsPhase } from "./phases/modeSwitchEvents";
 import { equalOptionalStringArrays } from "./helpers/arrays";
 import { coerceStreamingToolResultChunk, mergeExistingStdStreamsIntoFinalResultIfMissing, mergeStreamingChunkIntoResult } from "./helpers/streamingToolResult";
 import type { OrphanToolResultBucket } from "./helpers/orphanToolResults";
 import { isDebugFlagEnabled } from "./helpers/debugFlags";
-import { markRunningToolsUnavailable } from "./helpers/markRunningToolsUnavailable";
+import {
+    closeRunningToolsPassedByRecordedTurnEnds,
+    markRunningToolsUnavailable,
+    recordTurnEnd,
+} from "./helpers/markRunningToolsUnavailable";
 import { compareIncomingTranscriptRowsOldestFirst, normalizeTranscriptSeq } from "../domains/messages/transcriptOrdering";
 import {
     applyTranscriptObservationMetadata,
@@ -238,6 +242,11 @@ export type ReducerState = {
      * even when providers emit interleaved keepalive chunks or the reducer processes messages in separate invocations.
      */
     sidechainThinkingMergeCursors: Map<string, string>;
+    /**
+     * Instants at which turns ended (ready events and terminal task lifecycle events), ascending.
+     * A call from an older history page that arrives after its turn end is closed by them.
+     */
+    turnEndedAtMs?: number[];
     latestTodos?: {
         todos: Array<{
             content: string;
@@ -577,6 +586,8 @@ export function reducer(
             changed,
         });
     }
+    if (typeof latestReadyEventAt === 'number') recordTurnEnd(state, latestReadyEventAt);
+    closeRunningToolsPassedByRecordedTurnEnds({ state, messageIds: changed, changed });
 
     // The process that hosted every one of these tool calls is gone. Subagent sidechains have no
     // other closing path — nothing can ever write their result — so this is the sweep that stops
@@ -598,11 +609,21 @@ export function reducer(
     // Sidechain children should never be emitted as top-level transcript updates. They belong to
     // sidechain state only and are rendered under the owning tool-call when that tool-call exists.
     const sidechainChildIds = new Set<string>();
-    for (const chain of state.sidechains.values()) {
+    const sidechainParentByChildId = new Map<string, string>();
+    for (const [sidechainId, chain] of state.sidechains) {
+        const parentId = resolveSidechainParentMessageId(state, sidechainId);
         for (const m of chain) {
             sidechainChildIds.add(m.id);
+            if (parentId) sidechainParentByChildId.set(m.id, parentId);
             if (changed.has(m.id)) applyIncomingObservationMetadata(m);
         }
+    }
+
+    // A descendant update must republish its root before child rows are filtered out.
+    // Iterating the Set also visits added parents, so this reaches every ancestor once.
+    for (const id of changed) {
+        const parentId = sidechainParentByChildId.get(id);
+        if (parentId) changed.add(parentId);
     }
 
     const filteredSidechainChildIds: string[] = [];
@@ -685,18 +706,24 @@ function processUsageData(state: ReducerState, usage: UsageData, timestamp: numb
     if (!state.latestUsage || timestamp > state.latestUsage.timestamp) {
         const reportedContextWindowTokens = readContextWindowTokensFromUsage(usage);
         const reportedContextUsedTokens = readContextUsedTokensFromUsage(usage);
+        const preserveContextSize =
+            reportedContextUsedTokens === null &&
+            (reportedContextWindowTokens !== null || usage.context_usage_scope === 'turn_aggregate');
         const contextWindowTokens = reportedContextWindowTokens ?? state.latestUsage?.contextWindowTokens ?? null;
         const derivedContextSize = (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0) + usage.input_tokens;
         const contextSize =
             reportedContextUsedTokens ??
-            (reportedContextWindowTokens !== null ? state.latestUsage?.contextSize ?? 0 : derivedContextSize);
+            (preserveContextSize ? state.latestUsage?.contextSize ?? 0 : derivedContextSize);
+        const contextSizeIsReported =
+            reportedContextUsedTokens !== null ||
+            (preserveContextSize && state.latestUsage?.contextSizeIsReported === true);
         state.latestUsage = {
             inputTokens: usage.input_tokens,
             outputTokens: usage.output_tokens,
             cacheCreation: usage.cache_creation_input_tokens || 0,
             cacheRead: usage.cache_read_input_tokens || 0,
             contextSize,
-            contextSizeIsReported: reportedContextUsedTokens !== null,
+            contextSizeIsReported,
             ...(contextWindowTokens !== null ? { contextWindowTokens } : {}),
             timestamp: timestamp
         };

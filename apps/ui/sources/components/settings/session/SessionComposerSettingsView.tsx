@@ -9,26 +9,36 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { t } from '@/text';
-import { useHasHardwareKeyboard } from '@/hooks/ui/useHasHardwareKeyboard';
+import { useComposerKeepsFocusAfterSend } from '@/components/sessions/agentInput/hooks/useComposerKeepsFocusAfterSend';
 import { useLocalSettingMutable, useSettingMutable } from '@/sync/domains/state/storage';
+import { useApplySettings } from '@/sync/store/settingsWriters';
 import { normalizeComposerBannerCollapseRecord } from '@/components/sessions/composerBanners/composerBannerCollapse';
-import type { BusySteerSendPolicy, MessageSendMode, NonSteerableSendPromptSetting } from '@/sync/domains/session/control/submitMode';
+import {
+    getSessionBusySendBehaviorSettings,
+    resolveSessionBusySendBehavior,
+    SESSION_BUSY_SEND_BEHAVIORS,
+    type NonSteerableSendPromptSetting,
+    type SessionBusySendBehavior,
+} from '@/sync/domains/session/control/submitMode';
 import {
     SESSION_INACTIVE_RESUME_POLICY_VALUES,
     type SessionInactiveResumePolicy,
 } from '@/sync/domains/session/control/inactiveResumePolicy';
 import { Icon } from '@/components/ui/icons/Icon';
+import { AGENT_INPUT_USER_HIDEABLE_CONTROL_IDS } from '@/components/sessions/agentInput/controls/agentInputControlRegistry';
 
-type PendingQueueDrainMode = 'one_at_a_time' | 'drain_all';
+const NO_HIDDEN_CONTROLS: readonly string[] = [];
+
 type PendingQueueDeliveryTiming = 'after_foreground_ready' | 'after_runtime_idle';
 
 export const SessionComposerSettingsView = React.memo(function SessionComposerSettingsView() {
     const { theme } = useUnistyles();
     const popoverBoundaryRef = React.useRef<any>(null);
-    const [messageSendMode, setMessageSendMode] = useSettingMutable('sessionMessageSendMode');
-    const [busySteerSendPolicy, setBusySteerSendPolicy] = useSettingMutable('sessionBusySteerSendPolicy');
+    const [queueMessageOptions, setQueueMessageOptions] = useSettingMutable('sessionMessageOptionsQueueV1');
+    const [messageSendMode] = useSettingMutable('sessionMessageSendMode');
+    const [busySteerSendPolicy] = useSettingMutable('sessionBusySteerSendPolicy');
+    const applySettings = useApplySettings();
     const [nonSteerableSendPrompt, setNonSteerableSendPrompt] = useSettingMutable('sessionNonSteerableSendPrompt');
-    const [pendingQueueDrainMode, setPendingQueueDrainMode] = useSettingMutable('sessionPendingQueueDrainMode');
     const [pendingQueueDeliveryTiming, setPendingQueueDeliveryTiming] = useSettingMutable('sessionPendingQueueDeliveryTiming');
     const [sessionInactiveResumePolicy, setSessionInactiveResumePolicy] = useSettingMutable('sessionInactiveResumePolicy');
     const [agentInputEnterToSend, setAgentInputEnterToSend] = useSettingMutable('agentInputEnterToSend');
@@ -36,14 +46,26 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
     const [agentInputHistoryScope, setAgentInputHistoryScope] = useSettingMutable('agentInputHistoryScope');
     const [agentInputActionBarLayout, setAgentInputActionBarLayout] = useSettingMutable('agentInputActionBarLayout');
     const [agentInputChipDensity, setAgentInputChipDensity] = useSettingMutable('agentInputChipDensity');
+    const [storedHiddenControls, setHiddenControls] = useSettingMutable('agentInputHiddenControls');
+    const [modelChipStyle, setModelChipStyle] = useSettingMutable('agentInputModelChipStyle');
+    const [compactModelPicker, setCompactModelPicker] = useSettingMutable('agentInputCompactModelPicker');
+    const [alphabeticalModelPicker, setAlphabeticalModelPicker] = useSettingMutable('agentInputModelPickerAlphabetical');
+    const [modelPickerLayout, setModelPickerLayout] = useSettingMutable('agentInputModelPickerLayout');
+    // The list of buttons is long, so it opens on demand.
+    const [composerButtonsExpanded, setComposerButtonsExpanded] = React.useState(false);
+    const hiddenControls = storedHiddenControls ?? NO_HIDDEN_CONTROLS;
     const [alwaysShowContextSize, setAlwaysShowContextSize] = useSettingMutable('alwaysShowContextSize');
     const [composerSurfaceStyle, setComposerSurfaceStyle] = useSettingMutable('composerSurfaceStyle');
+    const [filledButtons, setFilledButtons] = useSettingMutable('composerFilledButtonsV1');
+    const [abortChipOnlyWithMic, setAbortChipOnlyWithMic] = useSettingMutable('composerAbortChipOnlyWithMicV1');
+    const [deferComposerOnOpen, setDeferComposerOnOpen] = useSettingMutable('sessionOpenDeferComposerV1');
+    const [preloadOnLeave, setPreloadOnLeave] = useSettingMutable('sessionOpenPreloadV1');
     const [rememberBannerVisibility, setRememberBannerVisibility] = useSettingMutable('sessionComposerRememberBannerVisibility');
     const [newSessionDraftEntryMode, setNewSessionDraftEntryMode] = useSettingMutable('newSessionDraftEntryMode');
     const [newSessionAfterSend, setNewSessionAfterSend] = useSettingMutable('newSessionAfterSendV1');
-    const [keepFocusAfterSendSetting, setKeepFocusAfterSend] = useLocalSettingMutable('composerKeepFocusAfterSend');
-    const hasHardwareKeyboard = useHasHardwareKeyboard();
-    const keepFocusAfterSend = keepFocusAfterSendSetting ?? hasHardwareKeyboard;
+    const [, setKeepFocusAfterSend] = useLocalSettingMutable('composerKeepFocusAfterSend');
+    const keepFocusAfterSend = useComposerKeepsFocusAfterSend();
+    const [typeToFocusEnabled, setTypeToFocusEnabled] = useLocalSettingMutable('composerTypeToFocusEnabled');
     const [collapsedBannerKinds, setCollapsedBannerKinds] = useLocalSettingMutable('sessionComposerCollapsedBannerKinds');
     const [openHistoryScopeMenu, setOpenHistoryScopeMenu] = React.useState(false);
     const [openInactiveResumePolicyMenu, setOpenInactiveResumePolicyMenu] = React.useState(false);
@@ -72,23 +94,21 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
             iconName: 'globe',
         },
     ] as const;
-    const sendOptions: Array<{ key: MessageSendMode; title: string; subtitle: string }> = [
-        {
-            key: 'agent_queue',
-            title: t('settingsSession.messageSending.queueInAgentTitle'),
-            subtitle: t('settingsSession.messageSending.queueInAgentSubtitle'),
+    const busySendBehavior = resolveSessionBusySendBehavior({ messageSendMode, busySteerSendPolicy });
+    const busySendBehaviorCopy: Record<SessionBusySendBehavior, { title: string; subtitle: string }> = {
+        add_to_turn: {
+            title: t('settingsSession.messageSending.busySend.addToTurnTitle'),
+            subtitle: t('settingsSession.messageSending.busySend.addToTurnSubtitle'),
         },
-        {
-            key: 'interrupt',
-            title: t('settingsSession.messageSending.interruptTitle'),
-            subtitle: t('settingsSession.messageSending.interruptSubtitle'),
+        wait_for_turn: {
+            title: t('settingsSession.messageSending.busySend.waitForTurnTitle'),
+            subtitle: t('settingsSession.messageSending.busySend.waitForTurnSubtitle'),
         },
-        {
-            key: 'server_pending',
-            title: t('settingsSession.messageSending.pendingTitle'),
-            subtitle: t('settingsSession.messageSending.pendingSubtitle'),
+        interrupt: {
+            title: t('settingsSession.messageSending.busySend.interruptTitle'),
+            subtitle: t('settingsSession.messageSending.busySend.interruptSubtitle'),
         },
-    ];
+    };
     const inactiveResumePolicyOptions = SESSION_INACTIVE_RESUME_POLICY_VALUES.map((policy) => {
         switch (policy) {
             case 'when_available':
@@ -111,18 +131,6 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
                 };
         }
     });
-    const busySteerOptions: Array<{ key: BusySteerSendPolicy; title: string; subtitle: string }> = [
-        {
-            key: 'steer_immediately',
-            title: t('settingsSession.messageSending.busySteerPolicy.steerImmediatelyTitle'),
-            subtitle: t('settingsSession.messageSending.busySteerPolicy.steerImmediatelySubtitle'),
-        },
-        {
-            key: 'server_pending',
-            title: t('settingsSession.messageSending.busySteerPolicy.queueForReviewTitle'),
-            subtitle: t('settingsSession.messageSending.busySteerPolicy.queueForReviewSubtitle'),
-        },
-    ];
     const nonSteerablePromptOptions: Array<{ key: NonSteerableSendPromptSetting; title: string; subtitle: string }> = [
         {
             key: 'ask',
@@ -140,18 +148,6 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
             subtitle: t('settingsSession.messageSending.nonSteerablePrompt.offSubtitle'),
         },
     ];
-    const pendingQueueDrainModeOptions: Array<{ key: PendingQueueDrainMode; title: string; subtitle: string }> = [
-        {
-            key: 'one_at_a_time',
-            title: t('settingsSession.messageSending.pendingDrainMode.oneAtATimeTitle'),
-            subtitle: t('settingsSession.messageSending.pendingDrainMode.oneAtATimeSubtitle'),
-        },
-        {
-            key: 'drain_all',
-            title: t('settingsSession.messageSending.pendingDrainMode.drainAllTitle'),
-            subtitle: t('settingsSession.messageSending.pendingDrainMode.drainAllSubtitle'),
-        },
-    ];
     const pendingQueueDeliveryTimingOptions: Array<{ key: PendingQueueDeliveryTiming; title: string; subtitle: string }> = [
         {
             key: 'after_foreground_ready',
@@ -164,8 +160,6 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
             subtitle: t('settingsSession.messageSending.pendingDeliveryTiming.afterRuntimeIdleSubtitle'),
         },
     ];
-    const pendingQueueMayBeUsed = messageSendMode === 'server_pending' || busySteerSendPolicy === 'server_pending';
-
     return (
         <ItemList ref={popoverBoundaryRef} style={{ paddingTop: 0 }}>
             <ItemGroup
@@ -234,6 +228,17 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
                     showChevron={false}
                     onPress={() => setKeepFocusAfterSend(!keepFocusAfterSend)}
                 />
+                {Platform.OS === 'web' ? (
+                    <Item
+                        testID="settings-composer-type-to-focus"
+                        title={t('settingsSession.inputBehavior.typeToFocusTitle')}
+                        subtitle={t('settingsSession.inputBehavior.typeToFocusSubtitle')}
+                        icon={<Icon name="pencil-simple" size={29} color={theme.colors.accent.indigo} />}
+                        rightElement={<Switch value={typeToFocusEnabled} onValueChange={setTypeToFocusEnabled} />}
+                        showChevron={false}
+                        onPress={() => setTypeToFocusEnabled(!typeToFocusEnabled)}
+                    />
+                ) : null}
                 <Item
                     title={t('settingsFeatures.enterToSend')}
                     subtitle={enterToSendSubtitle}
@@ -277,17 +282,21 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
             </ItemGroup>
 
             <ItemGroup title={t('settingsSession.messageSending.title')} footer={t('settingsSession.messageSending.footer')}>
-                {sendOptions.map((option) => (
+                {SESSION_BUSY_SEND_BEHAVIORS.map((behavior) => (
                     <Item
-                        key={option.key}
-                        title={option.title}
-                        subtitle={option.subtitle}
+                        key={behavior}
+                        testID={`settings-busy-send-${behavior}`}
+                        title={busySendBehaviorCopy[behavior].title}
+                        subtitle={busySendBehaviorCopy[behavior].subtitle}
                         icon={<Icon name="paper-plane-tilt" size={29} color={theme.colors.accent.blue} />}
-                        rightElement={messageSendMode === option.key ? <Icon name="check" size={20} color={theme.colors.accent.blue} /> : null}
-                        onPress={() => setMessageSendMode(option.key)}
+                        rightElement={busySendBehavior === behavior ? <Icon name="check" size={20} color={theme.colors.accent.blue} /> : null}
+                        onPress={() => applySettings(getSessionBusySendBehaviorSettings(behavior))}
                         showChevron={false}
                     />
                 ))}
+            </ItemGroup>
+
+            <ItemGroup title={t('settingsSession.messageSending.inactiveSessionsTitle')} footer={t('settingsSession.messageSending.inactiveSessionsFooter')}>
                 <DropdownMenu
                     open={openInactiveResumePolicyMenu}
                     onOpenChange={setOpenInactiveResumePolicyMenu}
@@ -319,21 +328,22 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
                 />
             </ItemGroup>
 
-            {messageSendMode === 'agent_queue' || messageSendMode === 'server_pending' ? (
-                <ItemGroup title={t('settingsSession.messageSending.busySteerPolicyTitle')} footer={t('settingsSession.messageSending.busySteerPolicyFooter')}>
-                    {busySteerOptions.map((option) => (
-                        <Item
-                            key={option.key}
-                            title={option.title}
-                            subtitle={option.subtitle}
-                            icon={<Icon name="git-branch" size={29} color={theme.colors.accent.blue} />}
-                            rightElement={busySteerSendPolicy === option.key ? <Icon name="check" size={20} color={theme.colors.accent.blue} /> : null}
-                            onPress={() => setBusySteerSendPolicy(option.key)}
-                            showChevron={false}
+            <ItemGroup title="Message options">
+                <Item
+                    testID="settings-message-options-queue"
+                    title="Queue options"
+                    subtitle="A tapped option waits until the current task is done"
+                    icon={<Icon name="stack-simple" size={29} color={theme.colors.accent.blue} />}
+                    rightElement={
+                        <Switch
+                            testID="settings-message-options-queue-switch"
+                            value={queueMessageOptions !== false}
+                            onValueChange={setQueueMessageOptions}
                         />
-                    ))}
-                </ItemGroup>
-            ) : null}
+                    }
+                    showChevron={false}
+                />
+            </ItemGroup>
 
             <ItemGroup title={t('settingsSession.messageSending.nonSteerablePromptTitle')} footer={t('settingsSession.messageSending.nonSteerablePromptFooter')}>
                 {nonSteerablePromptOptions.map((option) => (
@@ -349,36 +359,19 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
                 ))}
             </ItemGroup>
 
-            {pendingQueueMayBeUsed ? (
-                <>
-                    <ItemGroup title={t('settingsSession.messageSending.pendingDrainModeTitle')} footer={t('settingsSession.messageSending.pendingDrainModeFooter')}>
-                        {pendingQueueDrainModeOptions.map((option) => (
-                            <Item
-                                key={option.key}
-                                title={option.title}
-                                subtitle={option.subtitle}
-                                icon={<Icon name="stack-simple" size={29} color={theme.colors.accent.blue} />}
-                                rightElement={pendingQueueDrainMode === option.key ? <Icon name="check" size={20} color={theme.colors.accent.blue} /> : null}
-                                onPress={() => setPendingQueueDrainMode(option.key)}
-                                showChevron={false}
-                            />
-                        ))}
-                    </ItemGroup>
-                    <ItemGroup title={t('settingsSession.messageSending.pendingDeliveryTimingTitle')} footer={t('settingsSession.messageSending.pendingDeliveryTimingFooter')}>
-                        {pendingQueueDeliveryTimingOptions.map((option) => (
-                            <Item
-                                key={option.key}
-                                title={option.title}
-                                subtitle={option.subtitle}
-                                icon={<Icon name="timer" size={29} color={theme.colors.accent.blue} />}
-                                rightElement={pendingQueueDeliveryTiming === option.key ? <Icon name="check" size={20} color={theme.colors.accent.blue} /> : null}
-                                onPress={() => setPendingQueueDeliveryTiming(option.key)}
-                                showChevron={false}
-                            />
-                        ))}
-                    </ItemGroup>
-                </>
-            ) : null}
+                <ItemGroup title={t('settingsSession.messageSending.pendingDeliveryTimingTitle')} footer={t('settingsSession.messageSending.pendingDeliveryTimingFooter')}>
+                    {pendingQueueDeliveryTimingOptions.map((option) => (
+                        <Item
+                            key={option.key}
+                            title={option.title}
+                            subtitle={option.subtitle}
+                            icon={<Icon name="timer" size={29} color={theme.colors.accent.blue} />}
+                            rightElement={pendingQueueDeliveryTiming === option.key ? <Icon name="check" size={20} color={theme.colors.accent.blue} /> : null}
+                            onPress={() => setPendingQueueDeliveryTiming(option.key)}
+                            showChevron={false}
+                        />
+                    ))}
+                </ItemGroup>
 
             <ItemGroup title={t('settingsSession.input.title')} footer={t('settingsSession.input.footer')}>
                 <Item
@@ -434,6 +427,138 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
                     }
                     showChevron={false}
                 />
+                <Item
+                    title="Filled composer buttons"
+                    subtitle="Gray circles around the buttons. The send button turns orange when there is text to send or the microphone records."
+                    icon={<Icon name="arrow-up" size={29} color={theme.colors.accent.orange} />}
+                    rightElement={
+                        <Switch
+                            testID="settings-composer-filledButtons-switch"
+                            value={filledButtons !== false}
+                            onValueChange={setFilledButtons}
+                        />
+                    }
+                    showChevron={false}
+                />
+                <Item
+                    title="Stop chip only with microphone"
+                    subtitle="Show the stop chip only when voice is on and dictation mode is off"
+                    icon={<Icon name="octagon-x" size={29} color={theme.colors.text.secondary} />}
+                    rightElement={
+                        <Switch
+                            testID="settings-composer-abortChipOnlyWithMic-switch"
+                            value={abortChipOnlyWithMic === true}
+                            onValueChange={setAbortChipOnlyWithMic}
+                        />
+                    }
+                    showChevron={false}
+                />
+                <Item
+                    title="Show chat before composer"
+                    subtitle="Open a chat with the messages first and show the composer one frame later"
+                    icon={<Icon name="lightning" size={29} color={theme.colors.text.secondary} />}
+                    rightElement={
+                        <Switch
+                            testID="settings-composer-deferOnOpen-switch"
+                            value={deferComposerOnOpen !== false}
+                            onValueChange={setDeferComposerOnOpen}
+                        />
+                    }
+                    showChevron={false}
+                />
+                <Item
+                    title="Keep last chat ready"
+                    subtitle="Keep the chat you just left rendered in the background, so it opens again at once"
+                    icon={<Icon name="timer" size={29} color={theme.colors.text.secondary} />}
+                    rightElement={
+                        <Switch
+                            testID="settings-composer-preloadOnLeave-switch"
+                            value={preloadOnLeave !== false}
+                            onValueChange={setPreloadOnLeave}
+                        />
+                    }
+                    showChevron={false}
+                />
+            </ItemGroup>
+
+            <ItemGroup title={t('settingsSession.modelChip.title')} footer={t('settingsSession.modelChip.footer')}>
+                <Item
+                    testID="settings-model-chip-agent-and-model"
+                    title={t('settingsSession.modelChip.agentAndModelTitle')}
+                    subtitle={t('settingsSession.modelChip.agentAndModelSubtitle')}
+                    rightElement={modelChipStyle !== 'modelAndEffort'
+                        ? <Icon name="check" size={20} color={theme.colors.accent.blue} />
+                        : null}
+                    onPress={() => setModelChipStyle('agentAndModel')}
+                    showChevron={false}
+                />
+                <Item
+                    testID="settings-model-chip-model-and-effort"
+                    title={t('settingsSession.modelChip.modelAndEffortTitle')}
+                    subtitle={t('settingsSession.modelChip.modelAndEffortSubtitle')}
+                    rightElement={modelChipStyle === 'modelAndEffort'
+                        ? <Icon name="check" size={20} color={theme.colors.accent.blue} />
+                        : null}
+                    onPress={() => setModelChipStyle('modelAndEffort')}
+                    showChevron={false}
+                />
+                <Item
+                    testID="settings-model-picker-compact"
+                    title={t('settingsSession.modelChip.compactTitle')}
+                    subtitle={t('settingsSession.modelChip.compactSubtitle')}
+                    rightElement={<Switch value={compactModelPicker === true} onValueChange={setCompactModelPicker} />}
+                    showChevron={false}
+                    onPress={() => setCompactModelPicker(compactModelPicker !== true)}
+                />
+                <Item
+                    testID="settings-model-picker-alphabetical"
+                    title={t('settingsSession.modelChip.alphabeticalTitle')}
+                    subtitle={t('settingsSession.modelChip.alphabeticalSubtitle')}
+                    rightElement={<Switch value={alphabeticalModelPicker === true} onValueChange={setAlphabeticalModelPicker} />}
+                    showChevron={false}
+                    onPress={() => setAlphabeticalModelPicker(alphabeticalModelPicker !== true)}
+                />
+                <Item
+                    testID="settings-model-picker-layout"
+                    title={t('settingsSession.modelChip.layoutTitle')}
+                    subtitle={t('settingsSession.modelChip.layoutSubtitle')}
+                    icon={<Icon name="squares-four" size={29} color={theme.colors.accent.indigo} />}
+                    detail={modelPickerLayout === 'carded'
+                        ? t('settingsSession.modelChip.layoutOptions.carded')
+                        : t('settingsSession.modelChip.layoutOptions.compact')}
+                    onPress={() => {
+                        const order: Array<typeof modelPickerLayout> = ['carded', 'compact'];
+                        const idx = Math.max(0, order.indexOf(modelPickerLayout));
+                        setModelPickerLayout(order[(idx + 1) % order.length]!);
+                    }}
+                />
+            </ItemGroup>
+
+            <ItemGroup title={t('settingsSession.composerButtons.title')} footer={t('settingsSession.composerButtons.footer')}>
+                <Item
+                    testID="settings-composer-buttons-expander"
+                    title={t('settingsSession.composerButtons.title')}
+                    detail={`${AGENT_INPUT_USER_HIDEABLE_CONTROL_IDS.length - hiddenControls.filter((id) => (AGENT_INPUT_USER_HIDEABLE_CONTROL_IDS as readonly string[]).includes(id)).length} / ${AGENT_INPUT_USER_HIDEABLE_CONTROL_IDS.length}`}
+                    rightElement={<Icon name={composerButtonsExpanded ? 'caret-up' : 'caret-down'} size={18} color={theme.colors.text.secondary} />}
+                    onPress={() => setComposerButtonsExpanded((expanded) => !expanded)}
+                    showChevron={false}
+                />
+                {composerButtonsExpanded ? AGENT_INPUT_USER_HIDEABLE_CONTROL_IDS.map((controlId) => {
+                    const shown = !hiddenControls.includes(controlId);
+                    const toggle = () => setHiddenControls(shown
+                        ? [...hiddenControls, controlId]
+                        : hiddenControls.filter((id) => id !== controlId));
+                    return (
+                        <Item
+                            key={controlId}
+                            testID={`settings-composer-button-${controlId}`}
+                            title={t(`settingsSession.composerButtons.controls.${controlId}`)}
+                            rightElement={<Switch value={shown} onValueChange={toggle} />}
+                            showChevron={false}
+                            onPress={toggle}
+                        />
+                    );
+                }) : null}
             </ItemGroup>
 
             <ItemGroup title={t('settingsSession.banners.title')} footer={t('settingsSession.banners.footer')}>

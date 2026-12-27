@@ -104,11 +104,14 @@ export type PlannedChangeActions = {
         feed: boolean;
         automations: boolean;
         pets: boolean;
+        /** The Plans & Supporter read, re-read only while a surface holds it (plan 01). */
+        accountPlan: boolean;
     };
     kv: PlannedKvAction;
     sessionFolderAssignments: PlannedSessionFolderAssignmentsAction;
     sessionOrganization: PlannedSessionOrganizationAction;
-    sessionDraftAddresses: SessionDraftAddressV1[];
+    /** The newest hint per draft address; its revision lets the read be skipped when held locally. */
+    sessionDrafts: SessionDraftChangeHintV1[];
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -137,6 +140,11 @@ function isSessionFolderAssignmentHint(change: ApiChangeEntry): boolean {
 function isBulkSessionFolderAssignmentsHint(change: ApiChangeEntry): boolean {
     const hint = change.hint;
     return isRecord(hint) && hint.sessionFolderAssignments === true;
+}
+
+function isAccountPlanHint(change: ApiChangeEntry): boolean {
+    const hint = change.hint;
+    return isRecord(hint) && hint.plan === true;
 }
 
 function isSessionOrganizationHint(change: ApiChangeEntry): boolean {
@@ -308,6 +316,7 @@ export function planSyncActionsFromChanges(changes: ApiChangeEntry[]): PlannedCh
     let invalidateFeed = false;
     let invalidateAutomations = false;
     let invalidatePets = false;
+    let invalidateAccountPlan = false;
     const assignmentSessionIds = new Set<string>();
     const assignmentFolderIds = new Set<string>();
     let assignmentFolderMode = false;
@@ -322,7 +331,7 @@ export function planSyncActionsFromChanges(changes: ApiChangeEntry[]): PlannedCh
 
     let kvFull = false;
     const kvKeys = new Set<string>();
-    const sessionDraftAddresses = new Map<string, SessionDraftAddressV1>();
+    const sessionDrafts = new Map<string, SessionDraftChangeHintV1>();
 
     for (const change of changes) {
         const kind = change.kind;
@@ -337,7 +346,9 @@ export function planSyncActionsFromChanges(changes: ApiChangeEntry[]): PlannedCh
 
         const sessionDraftHint = getChangeSessionDraftHint(change);
         if (sessionDraftHint) {
-            sessionDraftAddresses.set(canonicalSessionDraftAddressV1(sessionDraftHint.address), sessionDraftHint.address);
+            const key = canonicalSessionDraftAddressV1(sessionDraftHint.address);
+            const previous = sessionDrafts.get(key);
+            if (!previous || sessionDraftHint.revision >= previous.revision) sessionDrafts.set(key, sessionDraftHint);
             continue;
         }
 
@@ -412,6 +423,11 @@ export function planSyncActionsFromChanges(changes: ApiChangeEntry[]): PlannedCh
             } else {
                 reconcileSessionList = true;
             }
+            continue;
+        }
+
+        if (kind === 'account' && isAccountPlanHint(change)) {
+            invalidateAccountPlan = true;
             continue;
         }
 
@@ -528,12 +544,13 @@ export function planSyncActionsFromChanges(changes: ApiChangeEntry[]): PlannedCh
             feed: invalidateFeed,
             automations: invalidateAutomations,
             pets: invalidatePets,
+            accountPlan: invalidateAccountPlan,
         },
         kv,
         sessionFolderAssignments,
         sessionOrganization,
-        sessionDraftAddresses: [...sessionDraftAddresses.values()].sort((left, right) => (
-            canonicalSessionDraftAddressV1(left).localeCompare(canonicalSessionDraftAddressV1(right))
+        sessionDrafts: [...sessionDrafts.values()].sort((left, right) => (
+            canonicalSessionDraftAddressV1(left.address).localeCompare(canonicalSessionDraftAddressV1(right.address))
         )),
     };
 }

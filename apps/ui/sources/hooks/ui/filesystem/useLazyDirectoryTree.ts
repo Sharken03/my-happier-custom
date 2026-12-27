@@ -4,13 +4,12 @@ import { flattenLazyDirectoryTree } from './flattenLazyDirectoryTree';
 import type { LazyDirectoryTreeEntry, LazyDirectoryTreeLoadResult } from './lazyDirectoryTreeTypes';
 
 function normalizeDirectoryPath(input: string): string {
-    const trimmed = input.trim();
-    if (trimmed === '/') return '/';
-    const windowsRootMatch = /^([A-Za-z]:)[\\/]*$/.exec(trimmed);
+    if (input === '/') return '/';
+    const windowsRootMatch = /^([A-Za-z]:)[\\/]*$/.exec(input);
     if (windowsRootMatch) {
         return `${windowsRootMatch[1]}\\`;
     }
-    return trimmed.replace(/\/+$/g, '');
+    return input.replace(/\/+$/g, '');
 }
 
 function normalizeExpandedPaths(paths: readonly string[]): string[] {
@@ -351,19 +350,12 @@ export function useLazyDirectoryTree(input: {
         if (!enabled) return;
         if (expandedDirectories.size === 0) return;
 
-        let cancelled = false;
-        const loadExpandedDirectories = async () => {
-            for (const dir of expandedDirectories) {
-                if (cancelled) return;
-                if (!dir) continue;
-                await loadDirectory(dir, { forceReload: shouldForceReloadExpandedDirectories });
-            }
-        };
-
-        void loadExpandedDirectories();
-        return () => {
-            cancelled = true;
-        };
+        // Start every requested reload before any result can rerender the tree and
+        // consume the reload token. Each directory load already guards its scope.
+        for (const dir of expandedDirectories) {
+            if (!dir) continue;
+            void loadDirectory(dir, { forceReload: shouldForceReloadExpandedDirectories });
+        }
     }, [enabled, expandedDirectories, loadDirectory, shouldForceReloadExpandedDirectories]);
 
     const nodes = React.useMemo(() => {

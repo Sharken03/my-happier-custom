@@ -5,11 +5,15 @@ import type {
     Machine,
     Session,
 } from '../../domains/state/storageTypes';
+import { reuseUnchangedSessionMetadataEntries } from '@/sync/domains/session/metadata/sessionMetadataStability';
 import type { NormalizedMessage } from '../../typesRaw';
 import type { SessionListViewItem } from '../../domains/session/listing/sessionListViewData';
 import { readSessionArchivePending, type SessionArchiveOperation, type SessionArchiveOperations } from '../../domains/session/listing/sessionArchiveState';
 import { readStoredSessionMessagesFromStateLike } from '../../domains/messages/readStoredSessionMessages';
-import { isTranscriptRenderableAggregate } from '../../domains/messages/transcriptRenderableAggregate';
+import {
+    canReuseTranscriptRenderableAggregateRequestStates,
+    isTranscriptRenderableAggregate,
+} from '../../domains/messages/transcriptRenderableAggregate';
 import {
     areSessionListRenderablesEqual,
     buildSessionListRenderableFromSession,
@@ -74,18 +78,21 @@ import {
     resolveSessionRuntimePresenceFields,
     SESSION_RESUMING_PRESENTATION_TIMEOUT_MS,
 } from '../../domains/session/attention/deriveSessionRuntimePresentationState';
+import { projectRetainedSessionLink } from '@/sync/domains/session/directSessions/retainedSessionLink';
 import { reconcileSessionLifecycleProjection, reconcileSessionSnapshot, resolveSessionPresence } from '../../domains/session/sessionLifecycleProjection';
 import { setActiveServerSessionListCache, setServerSessionListCache } from '../sessionListCache';
 import { resolveSessionListCacheServerId } from '../../domains/session/listing/sessionListPresentation';
 import { getActiveServerSnapshot } from '../../domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '../../domains/server/serverProfiles';
 import { areScmWorkingSnapshotsEquivalentIgnoringFetchedAt } from '@/scm/sync/snapshotDiff';
+import { scmSnapshotEntriesAreComplete } from '@/scm/core/snapshotMappers';
 import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import type { SessionActionDraft } from '@/sync/domains/sessionActions/sessionActionDraftTypes';
 import type { SessionActionDraftStatus } from '@/sync/domains/sessionActions/sessionActionDraftTypes';
 
 import type { StoreGet, StoreSet } from './_shared';
-import { areSessionValuesDeepEqual, areStoredSessionsEqual } from './areStoredSessionsEqual';
+import { areSessionValuesDeepEqual } from '../../domains/session/areSessionValuesDeepEqual';
+import { areStoredSessionsEqual } from './areStoredSessionsEqual';
 import { applyAgentStateUpdateToSessionMessages } from './messages';
 import type { SessionMessages } from './messages';
 import { persistSessionModelData } from './sessionModelPersistence';
@@ -154,7 +161,8 @@ export type SessionsDomain = {
      * its owner but not for this viewer), and an exact session fetch answering `not_found`. Those
      * are the same grounds the session route states as "deleted, or you may no longer have
      * access". Anything that must distinguish gone from not-cached — a durable pointer such as a
-     * transcript session reference — reads this map rather than inferring absence.
+     * transcript session reference — reads this map rather than inferring absence. Fresh session
+     * data for the id through `applySessions` (for example a share granted again) clears it.
      */
     deletedSessionIds: Record<string, true>;
     sessionListRenderableDelta: import('./sessionListRenderableCommit').SessionListRenderableDelta;
@@ -282,8 +290,8 @@ type SessionsDomainDependencies = {
     settings: {
         groupInactiveSessionsByProject?: boolean;
         sessionListGroupGitWorktreesV1?: boolean;
-        sessionListActiveGroupingV1?: 'project' | 'date';
-        sessionListInactiveGroupingV1?: 'project' | 'date';
+        sessionListActiveGroupingV1?: 'project' | 'date' | 'none';
+        sessionListInactiveGroupingV1?: 'project' | 'date' | 'none';
         sessionListSectionModeV1?: 'activity' | 'single';
         sessionListAttentionPromotionModeV1?: SessionListAttentionPromotionMode;
         sessionListWorkingPlacementModeV1?: SessionListWorkingPlacementMode;
@@ -344,6 +352,19 @@ function saveWarmSessionCacheForState(state: SessionsDomain & SessionsDomainDepe
 
 function buildSessionListViewDataForState(state: SessionsDomain & SessionsDomainDependencies): SessionListViewItem[] {
     return buildSessionListViewDataForRenderableState(state);
+}
+
+// Fresh session data for an id means this viewer can read it again (for example after a
+// revoked share is granted again), so the "gone" marker no longer applies.
+function clearRestoredSessionDeletionMarkers(
+    deletedSessionIds: Record<string, true> | undefined,
+    sessions: readonly { id: string }[],
+): Record<string, true> {
+    const current = deletedSessionIds ?? {};
+    if (!sessions.some((session) => current[session.id] === true)) return current;
+    const next = { ...current };
+    for (const session of sessions) delete next[session.id];
+    return next;
 }
 
 export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDependencies>({
@@ -667,12 +688,16 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             // Update sessions with calculated presence using centralized resolver
             sessions.forEach(incomingSession => {
                 const previousSession = state.sessions[incomingSession.id];
-                const session = stripLegacySessionDraftField(
+                const reconciledSession = stripLegacySessionDraftField(projectRetainedSessionLink(
                     reconcileSessionLifecycleProjection(
                         state.sessionListRenderables[incomingSession.id],
                         reconcileSessionSnapshot(previousSession, incomingSession),
                     ),
-                );
+                ));
+                const metadata = reuseUnchangedSessionMetadataEntries(previousSession?.metadata ?? null, reconciledSession.metadata);
+                const session = metadata === reconciledSession.metadata
+                    ? reconciledSession
+                    : { ...reconciledSession, metadata };
                 const presence = resolveSessionPresence(session);
 
                 // Preserve existing local mode selections, or load them from persisted local state.
@@ -880,9 +905,6 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 }
 
                 const existingSessionMessages = updatedSessionMessages[session.id];
-                let renderableMessages = existingSessionMessages?.isLoaded === true
-                    ? readStoredSessionMessagesFromStateLike(existingSessionMessages)
-                    : undefined;
 
                 if (existingSessionMessages && mergedSessions[session.id]!.agentState) {
                     // Session message cache can outlive a page reload and keep locally synthesized
@@ -903,9 +925,6 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                             ...updated.sessionMessages,
                             isLoaded: existingSessionMessages.isLoaded,
                         };
-                        renderableMessages = updatedSessionMessages[session.id]?.isLoaded === true
-                            ? readStoredSessionMessagesFromStateLike(updatedSessionMessages[session.id])
-                            : undefined;
                     }
                     // Guard with value equality: the reconcile surfaces usage
                     // and todos on every snapshot, and unconditional writes
@@ -936,17 +955,26 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     }
                 }
 
-                // Reuse the incrementally-maintained transcript aggregate when
-                // it is still valid; the builder self-checks completedRequests
-                // identity and falls back to the messages walk otherwise.
+                // Reuse the incrementally-maintained transcript aggregate when it
+                // is still valid. Only materialize the transcript (O(messages))
+                // when the aggregate cannot serve: a streamed transcript publishes
+                // a session update per message.
                 const sessionMessagesForRenderable = updatedSessionMessages[session.id];
+                const isRenderableTranscriptLoaded = sessionMessagesForRenderable?.isLoaded === true;
+                const renderableAggregate = isRenderableTranscriptLoaded
+                    && isTranscriptRenderableAggregate(sessionMessagesForRenderable.renderableAggregate)
+                    ? sessionMessagesForRenderable.renderableAggregate
+                    : undefined;
+                const renderableCompletedRequests =
+                    (mergedSessions[session.id]!.agentState?.completedRequests as Record<string, unknown> | null | undefined) ?? null;
+                const renderableMessages = isRenderableTranscriptLoaded
+                    && !(renderableAggregate && canReuseTranscriptRenderableAggregateRequestStates(renderableAggregate, renderableCompletedRequests))
+                    ? readStoredSessionMessagesFromStateLike(sessionMessagesForRenderable)
+                    : undefined;
                 const nextRenderableBase = buildSessionListRenderableFromSession(
                     mergedSessions[session.id]!,
                     renderableMessages,
-                    sessionMessagesForRenderable?.isLoaded === true
-                    && isTranscriptRenderableAggregate(sessionMessagesForRenderable.renderableAggregate)
-                        ? sessionMessagesForRenderable.renderableAggregate
-                        : undefined,
+                    renderableAggregate,
                 );
                 const previousRenderable = state.sessionListRenderables?.[session.id];
                 // Unconditional, exactly like the renderable-replacement path: the
@@ -1158,6 +1186,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
 
             const nextState = {
                 ...nextStateBase,
+                deletedSessionIds: clearRestoredSessionDeletionMarkers(state.deletedSessionIds, sessions),
                 sessionsData: null,
                 sessionListViewData,
                 sessionListViewDataByServerId: (needsSessionListViewDataRebuild || sessionListViewData !== state.sessionListViewData) && sessionListViewData
@@ -1881,10 +1910,14 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     projectManager.updateSessionProjectScmSnapshotError(sessionId, null);
                 }
                 projectManager.updateSessionProjectScmStatus(sessionId, status);
-                const activePaths = new Set(snapshot.entries.map((entry) => entry.path));
-                projectManager.pruneSessionProjectScmTouchedPaths(sessionId, activePaths);
-                projectManager.pruneSessionProjectScmCommitSelectionPaths(sessionId, activePaths);
-                projectManager.pruneSessionProjectScmCommitSelectionPatches(sessionId, activePaths);
+                // Prune only against the complete entry set: a path beyond a truncated prefix is
+                // still changed, and its touched/selection state must survive.
+                if (scmSnapshotEntriesAreComplete(snapshot)) {
+                    const activePaths = new Set(snapshot.entries.map((entry) => entry.path));
+                    projectManager.pruneSessionProjectScmTouchedPaths(sessionId, activePaths);
+                    projectManager.pruneSessionProjectScmCommitSelectionPaths(sessionId, activePaths);
+                    projectManager.pruneSessionProjectScmCommitSelectionPatches(sessionId, activePaths);
+                }
                 statusUpdates[sessionId] = status;
             }
             set((state) => ({

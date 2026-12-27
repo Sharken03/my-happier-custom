@@ -353,6 +353,8 @@ describe('ChainTranscriptList presentation parity', () => {
 
     it('passes forced transcript permission prompts through to turn layouts', async () => {
         settings.transcriptGroupingMode = 'turns';
+        // The default of 0 hides a collapsed group's tool rows; this test reads their props.
+        settings.transcriptToolCallsCollapsedPreviewCount = 1;
 
         const { ChainTranscriptList } = await import('./ChainTranscriptList');
 

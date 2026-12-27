@@ -40,7 +40,10 @@ const TEST_SESSION_DRAFT_ADDRESS = { kind: 'session' as const, sessionId: 's1' }
 let operationAccountScope: { serverId: string; accountId: string } = TEST_SERVER_ACCOUNT_SCOPE;
 
 const machineDirectSessionStatusGetSpy = vi.hoisted(() => vi.fn());
-const machineDirectSessionTakeoverSpy = vi.hoisted(() => vi.fn(async () => ({ ok: true })));
+const machineDirectSessionTakeoverSpy = vi.hoisted(() => vi.fn<
+  (request: unknown, options?: unknown) => Promise<import('@happier-dev/protocol').DirectSessionTakeoverResponse>
+>(async () => ({ ok: true })));
+const showModalSpy = vi.hoisted(() => vi.fn<import('@/modal').IModal['show']>(() => 'modal-id'));
 const actionOperationRpcSpy = vi.hoisted(() => vi.fn());
 const usageLimitSessionRpcSpy = vi.hoisted(() => vi.fn());
 let operationAccountId = '';
@@ -315,7 +318,7 @@ installSessionShellCommonModuleMocks({
   },
   modal: async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    const modalMock = createModalModuleMock();
+    const modalMock = createModalModuleMock({ spies: { show: showModalSpy } });
     modalMock.spies.alert.mockImplementation((...args) => modalAlertSpy(...args));
     modalMock.spies.confirm.mockImplementation((...args) => modalConfirmSpy(...args));
     return modalMock.module;
@@ -383,7 +386,8 @@ installSessionShellCommonModuleMocks({
   },
 });
 
-vi.mock('@react-navigation/native', () => ({
+vi.mock('@react-navigation/native', async () => ({
+    ...(await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationContextMocks(),
   useFocusEffect: () => {},
   useIsFocused: () => true,
 }));
@@ -1216,6 +1220,7 @@ describe('SessionView (direct sessions)', () => {
     clearWorkspaceReviewCommentDraftsSpy.mockReset();
     setWorkspaceReviewCommentDraftIncludedSpy.mockReset();
     machineDirectSessionTakeoverSpy.mockReset();
+    showModalSpy.mockClear();
     operationAccountId = `shell-import-${++operationTestIndex}`;
     operationAccountScope = { ...TEST_SERVER_ACCOUNT_SCOPE, accountId: operationAccountId };
     actionOperationRpcSpy.mockReset();
@@ -2567,7 +2572,7 @@ describe('SessionView (direct sessions)', () => {
     expect(findAgentInput(screen).props.connectionStatus?.isPulsing).toBe(true);
   });
 
-  it('uses runtime quota evidence for the provider usage account label when it overrides launch-time profile quota', async () => {
+  it('keeps the fixed profile when this and other sessions report a different login', async () => {
     featureEnabledState['connectedServices.quotas'] = true;
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
@@ -2614,26 +2619,53 @@ describe('SessionView (direct sessions)', () => {
       },
     };
 
-    settingByKeyState.current.sessionProviderUsageGaugeWindowModes = ['weekly'];
-    settingByKeyState.current.connectedServicesQuotaPinnedMeterIdsByKey = {
-      'openai-codex/launch-profile': ['daily'],
-      'openai-codex/backup-profile': ['five_hour'],
+    quotaSnapshotsState.current = {
+      'openai-codex/launch-profile': {
+        ...buildOpenAiCodexWorkQuotaSnapshot({ fetchedAt: 12_000, used: 18 }),
+        profileId: 'launch-profile',
+      },
+    };
+    const issue = storageState.sessions.s1.lastRuntimeIssue!;
+    const sessions = storageState.sessions as Record<string, any>;
+    sessions.s2 = {
+      ...storageState.sessions.s1,
+      id: 's2',
+      lastRuntimeIssue: {
+        ...issue, occurredAt: 20_000,
+        usageLimit: { ...issue.usageLimit!,
+          quotaSnapshotRef: { serviceId: 'openai-codex', profileId: 'backup-profile', fetchedAtMs: 20_000 },
+          allWindows: [{ meterId: 'weekly', scope: 'Weekly', remainingPct: 30 }],
+          effectiveMeterId: 'weekly', effectiveRemainingPct: 30,
+        },
+      },
+    };
+    sessions.s3 = {
+      ...sessions.s2,
+      id: 's3',
+      lastRuntimeIssue: {
+        ...issue, occurredAt: 30_000,
+        usageLimit: { ...issue.usageLimit!,
+          quotaSnapshotRef: { serviceId: 'openai-codex', profileId: 'other-login', fetchedAtMs: 30_000 },
+        },
+      },
     };
     const screen = await renderSessionViewAndSettle();
 
+    expect(quotaSnapshotsState.requestedProfiles).toEqual([
+      expect.objectContaining({ serviceId: 'openai-codex', profileId: 'launch-profile' }),
+    ]);
     expect(findAgentInput(screen).props.providerUsageGauge).toEqual(expect.objectContaining({
       serviceId: 'openai-codex',
-      providerDisplayName: 'connectedServices.serviceNames.openaiCodex',
-      activeAccountDisplayLabel: 'backup-account',
+      ringValueLabel: '82',
     }));
-    expect(findAgentInput(screen).props.providerUsageGauge.usageRings.map((ring: { meterId: string }) => ring.meterId))
-      .toEqual(['weekly', 'five_hour']);
   });
 
   it('uses runtime quota evidence for provider usage title when no launch-time profile binding exists', async () => {
     featureEnabledState['connectedServices.quotas'] = true;
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
+      // The evidence is Claude's, so the composer must be on Claude to show it.
+      metadata: { ...storageState.sessions.s1.metadata, flavor: 'claude' },
       lastRuntimeIssue: {
         v: 1,
         scope: 'primary_session',
@@ -2667,6 +2699,27 @@ describe('SessionView (direct sessions)', () => {
       providerDisplayName: 'connectedServices.serviceNames.claudeSubscription',
       activeAccountDisplayLabel: 'claude-backup',
     }));
+  });
+
+  it('does not fetch or show another login’s usage before a direct session publishes its own refs', async () => {
+    featureEnabledState['connectedServices.quotas'] = true;
+    const snapshot = buildProviderAccountUsageSnapshot({ used: 100, accountLabel: 'Last-used Codex account' });
+    providerAccountUsageSnapshotsState.current = { [snapshot.recordId]: snapshot };
+    const currentSessions = storageState.sessions;
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const previousState = storage.getState();
+    storage.setState({ isDataReady: true, sessions: Object.assign({}, currentSessions, {
+      earlier: { ...currentSessions.s1, id: 'earlier', updatedAt: 1_000, metadata: {
+        ...currentSessions.s1.metadata, directSessionV1: undefined,
+        providerAccountUsageRefsV1: { v: 1, recordIds: [snapshot.recordId], updatedAtMs: 1_000 },
+      } },
+    }) });
+    try {
+      const screen = await renderSessionViewAndSettle();
+      expect(providerAccountUsageSnapshotsState.requestedRecordIds).toEqual([]);
+      expect(findAgentInput(screen).props.providerUsageGauge ?? null).toBeNull();
+      expect(machineDirectSessionTakeoverSpy).not.toHaveBeenCalled();
+    } finally { await act(async () => storage.setState(previousState)); }
   });
 
   it('falls back to native provider account usage metadata for the provider usage badge without a connected binding', async () => {
@@ -2961,6 +3014,57 @@ describe('SessionView (direct sessions)', () => {
     expect(screen.findByTestId('session-usageLimit-recovery-consumeResetCredit')).toBeNull();
   });
 
+  it('does not show the default connected login\'s quota for a session bound to its native login', async () => {
+    featureEnabledState['connectedServices.quotas'] = true;
+    storageState.profile = {
+      connectedServicesV2: [{
+        serviceId: 'openai-codex',
+        profiles: [{ profileId: 'work', status: 'connected', kind: 'oauth' }],
+      }],
+    };
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      metadata: {
+        ...storageState.sessions.s1.metadata,
+        connectedServices: { bindingsByServiceId: { 'openai-codex': { source: 'native' } } },
+      },
+    };
+    quotaSnapshotsState.current = {
+      'openai-codex/work': buildOpenAiCodexWorkQuotaSnapshot({ fetchedAt: 2_000, used: 82 }),
+    };
+
+    const screen = await renderSessionViewAndSettle();
+
+    expect(quotaSnapshotsState.requestedProfiles).toEqual([]);
+    expect(findAgentInput(screen).props.providerUsageGauge ?? null).toBeNull();
+  });
+
+  it('keeps usage unavailable when the session has no login evidence', async () => {
+    featureEnabledState['connectedServices.quotas'] = true;
+    storageState.profile = {
+      connectedServicesV2: [{
+        serviceId: 'openai-codex',
+        profiles: [{ profileId: 'work', status: 'connected', kind: 'oauth' }],
+      }],
+    };
+    const unrelated = buildProviderAccountUsageSnapshot({ accountSubjectId: 'different-login', used: 99 });
+    providerAccountUsageSnapshotsState.current = { [unrelated.recordId]: unrelated };
+    const sessions = storageState.sessions as Record<string, typeof storageState.sessions.s1>;
+    sessions.s2 = {
+      ...sessions.s1,
+      id: 's2',
+      metadata: {
+        ...sessions.s1.metadata,
+        providerAccountUsageRefsV1: { v: 1, recordIds: [unrelated.recordId], updatedAtMs: 2_000 },
+      },
+    };
+    const screen = await renderSessionViewAndSettle();
+
+    expect(quotaSnapshotsState.requestedProfiles).toEqual([]);
+    expect(providerAccountUsageSnapshotsState.requestedRecordIds).toEqual([]);
+    expect(findAgentInput(screen).props.providerUsageGauge ?? null).toBeNull();
+  });
+
   it('combines global windows with the active connected account favorites', async () => {
     featureEnabledState['connectedServices.quotas'] = true;
     installConnectedServiceWorkProfileRecoveryCreditSession();
@@ -2975,11 +3079,13 @@ describe('SessionView (direct sessions)', () => {
 
     settingByKeyState.current.connectedServicesQuotaPinnedMeterIdsByKey = { 'openai-codex/work': ['daily'] };
     settingByKeyState.current.sessionProviderUsageGaugeWindowModes = ['weekly', 'session'];
+    settingByKeyState.current.sessionProviderUsageGaugeNumberWindowMode = 'session';
 
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    expect(findAgentInput(screen).props.providerUsageGauge.ringValueLabel).toBe('70');
     expect(findAgentInput(screen).props.providerUsageGauge.usageRings
       .map((ring: { meterId: string; ringValueLabel: string }) => [ring.meterId, ring.ringValueLabel]))
-      .toEqual([['weekly', '18'], ['five_hour', '70'], ['daily', '5']]);
+      .toEqual([['weekly', '18'], ['daily', '5'], ['five_hour', '70']]);
   });
 
   it('uses connected-service reset-credit consumption from the connected-service quota view for connected-service-bound account usage', async () => {
@@ -4335,6 +4441,33 @@ describe('SessionView (direct sessions)', () => {
     agentInput = findAgentInput(screen);
     expect(agentInput.props.value).toBe('draft stays here');
 
+  });
+
+  it('keeps the first message until direct takeover succeeds in the selected workspace', async () => {
+    showDirectSessionTakeoverDialogSpy.mockResolvedValueOnce({ action: 'direct', forceStop: false });
+    machineDirectSessionTakeoverSpy.mockResolvedValueOnce({
+      ok: false,
+      errorCode: 'internal_error',
+      error: 'Choose a working directory on this machine.',
+      errorDetail: { kind: 'workspace_path_platform_mismatch' },
+    }).mockResolvedValueOnce({ ok: true });
+    const screen = await renderSessionView();
+    await act(async () => { findAgentInput(screen).props.onChangeText('continue in this workspace'); });
+    await act(async () => { await findAgentInput(screen).props.onSend(); });
+
+    await vi.waitFor(() => expect(showModalSpy).toHaveBeenCalled());
+    const picker = showModalSpy.mock.lastCall?.[0];
+    expect(picker?.props).toMatchObject({ machineId: 'machine-1', selectionMode: 'directory' });
+    expect(findAgentInput(screen).props.value).toBe('continue in this workspace');
+    expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
+
+    await act(async () => { picker?.props?.onResolve('/mnt/c/Users/me/project'); });
+    expect(machineDirectSessionTakeoverSpy).toHaveBeenLastCalledWith({
+      machineId: 'machine-1', sessionId: 's1', workspaceDirectory: '/mnt/c/Users/me/project',
+    }, { serverId: 'server-1' });
+    expect(syncSubmitMessageSpy).toHaveBeenCalledTimes(1);
+    expect(syncSubmitMessageSpy.mock.lastCall?.[1]).toBe('continue in this workspace');
+    await screen.unmount();
   });
 
   it('keeps the composer text visible while a direct takeover send prompt is still pending', async () => {

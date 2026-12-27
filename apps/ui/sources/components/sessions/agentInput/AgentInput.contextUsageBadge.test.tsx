@@ -44,7 +44,7 @@ installAgentInputCommonModuleMocks({
             Text: (props: Record<string, unknown> & { children?: React.ReactNode }) =>
                 React.createElement('Text', props, props.children),
             Pressable: React.forwardRef((props: TestPressableProps, ref) =>
-                React.createElement('Pressable', { ...props, __ref: ref }, renderPressableChildren(props.children))),
+                React.createElement('Pressable', { ...props, ref }, renderPressableChildren(props.children))),
             ScrollView: (props: Record<string, unknown> & { children?: React.ReactNode }) =>
                 React.createElement('ScrollView', props, props.children),
             ActivityIndicator: (props: Record<string, unknown>) =>
@@ -290,7 +290,68 @@ vi.mock('@/sync/domains/sessionControl/configOptionsControl', () => ({
     computeSessionConfigOptionControls: () => null,
 }));
 
+it('anchors each status popover to the badge that opened it', async () => {
+    const { AgentInput } = await import('./AgentInput');
+    let observedAnchor: React.RefObject<unknown> | undefined;
+    const screen = await renderScreen(
+        <AgentInput
+            value=""
+            onSend={() => {}}
+            onChangeText={() => {}}
+            placeholder="Message"
+            autocompleteKinds={[]}
+            autocompleteSuggestions={async () => []}
+            statusBadges={['work-state', 'draft-sync-status'].map((key) => ({
+                key,
+                label: key,
+                testID: key,
+                renderPopover: ({ anchorRef }) => {
+                    observedAnchor = anchorRef;
+                    return null;
+                },
+            }))}
+        />,
+        {
+            createNodeMock: ({ props }) => {
+                if (!props || typeof props !== 'object' || !('testID' in props)) return null;
+                const { testID } = props;
+                return testID === 'work-state' || testID === 'draft-sync-status' ? { testID } : null;
+            },
+        },
+    );
+
+    await screen.pressByTestIdAsync('work-state');
+    expect(observedAnchor?.current).toEqual({ testID: 'work-state' });
+    await screen.pressByTestIdAsync('draft-sync-status');
+    expect(observedAnchor?.current).toEqual({ testID: 'draft-sync-status' });
+});
+
 describe('AgentInput (context usage badge)', () => {
+    it('shows the chat cost last on the status row, and nothing when there is no cost', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const props = {
+            value: '',
+            placeholder: 'Type',
+            onChangeText: () => {},
+            onSend: () => {},
+            autocompleteKinds: [],
+            autocompleteSuggestions: async () => [],
+            connectionStatus: { text: 'online', color: 'green', dotColor: 'green' },
+        } as const;
+
+        const withCost = await renderScreen(<AgentInput {...props} statusCostLabel="$0.042" />);
+        const trailing = withCost.findByTestId('agent-input-status-trailing');
+        const trailingChildren = React.Children.toArray(trailing?.props.children).filter(Boolean);
+        expect(withCost.findByTestId('agent-input-status-cost')?.props.children).toBe('$0.042');
+        expect((trailingChildren[trailingChildren.length - 1] as React.ReactElement<{ testID?: string }>).props.testID)
+            .toBe('agent-input-status-cost');
+        act(() => withCost.tree.unmount());
+
+        const withoutCost = await renderScreen(<AgentInput {...props} statusCostLabel={null} />);
+        expect(withoutCost.findByTestId('agent-input-status-cost')).toBeNull();
+        act(() => withoutCost.tree.unmount());
+    });
+
     it('renders host-provided trailing status actions even without another status item', async () => {
         const { AgentInput } = await import('./AgentInput');
         const screen = await renderScreen(

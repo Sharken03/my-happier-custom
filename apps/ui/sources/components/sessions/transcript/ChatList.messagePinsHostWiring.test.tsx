@@ -241,6 +241,8 @@ describe('ChatList message pins host wiring', () => {
         };
         flashListChatListHarnessState.settingValues.transcriptGroupingMode = 'linear';
         flashListChatListHarnessState.settingValues.transcriptGroupToolCalls = true;
+        // The default of 0 hides a collapsed group's tool rows; this test reads their props.
+        flashListChatListHarnessState.settingValues.transcriptToolCallsCollapsedPreviewCount = 1;
         flashListChatListHarnessState.settingValues.toolViewTimelineChromeMode = 'cards';
     });
 

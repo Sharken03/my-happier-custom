@@ -1,7 +1,7 @@
 import type { TracedMessage } from '../reducerTracer';
 import type { ReducerState } from '../reducer';
 import { setThinkingMergeCursor } from '../helpers/mergeCursors';
-import { markRunningToolsUnavailable } from '../helpers/markRunningToolsUnavailable';
+import { markRunningToolsUnavailable, recordTurnEnd } from '../helpers/markRunningToolsUnavailable';
 import { normalizeTranscriptSeq } from '../../domains/messages/transcriptOrdering';
 
 const TERMINAL_TASK_LIFECYCLE_EVENTS = new Set([
@@ -32,6 +32,7 @@ export function runModeSwitchEventsPhase(params: Readonly<{
 
             if (msg.content.type === 'task-lifecycle') {
                 if (TERMINAL_TASK_LIFECYCLE_EVENTS.has(String(msg.content.event))) {
+                    recordTurnEnd(state, msg.createdAt);
                     markRunningToolsUnavailable({
                         state,
                         completedAt: msg.createdAt,

@@ -49,6 +49,13 @@ const focusState = vi.hoisted(() => ({
     listeners: new Set<() => void>(),
 }));
 const draftListState = vi.hoisted(() => ({ count: 0 }));
+const dataReadyState = vi.hoisted(() => ({
+    ready: true,
+    listeners: new Set<() => void>(),
+}));
+const preloadAtStartState = vi.hoisted(() => ({
+    readyValues: [] as boolean[],
+}));
 installSessionShellCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -84,20 +91,35 @@ installSessionShellCommonModuleMocks({
         }).module;
     },
     storage: async () => {
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+        const { createStorageModuleStub, createUseSettingMock } = await import('@/dev/testkit/mocks/storage');
         return createStorageModuleStub({
             useActiveServerAccountScope: () => accountScopeState.scope,
+            useSetting: createUseSettingMock({ values: { sessionOpenPreloadV1: true } }),
+            useIsDataReady: () => React.useSyncExternalStore(
+                (listener) => {
+                    dataReadyState.listeners.add(listener);
+                    return () => {
+                        dataReadyState.listeners.delete(listener);
+                    };
+                },
+                () => dataReadyState.ready,
+                () => dataReadyState.ready,
+            ),
+            useLocalSettingMutable: () => [storageKindState.storageKind, storageKindState.setStorageKind],
         });
     },
 });
 vi.mock('@/hooks/server/useEffectiveServerSelection', () => ({
     useResolvedActiveServerSelection: () => serverSelectionState.selection,
 }));
-vi.mock('@/sync/domains/state/storage', async () => {
-    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-    return createStorageModuleStub({
-        useActiveServerAccountScope: () => accountScopeState.scope,
-    });
+vi.mock('@/hooks/session/sessionRoutePreload', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/hooks/session/sessionRoutePreload')>();
+    return {
+        ...actual,
+        useSessionRoutePreloadAtStart: (params: Readonly<{ ready: boolean }>) => {
+            preloadAtStartState.readyValues.push(params.ready);
+        },
+    };
 });
 vi.mock('@/hooks/session/useVisibleSessionListViewData', () => ({
     useVisibleSessionListViewData: (storageKind?: string) => {
@@ -140,12 +162,8 @@ vi.mock('@/hooks/session/useVisibleSessionListViewData', () => ({
         data?.reduce((count, item) => count + (item.type === 'session' ? 1 : 0), 0) ?? 0
     ),
 }));
-vi.mock('@/components/sessions/model/useSessionListStorageKind', () => ({
-    useSessionListStorageKind: () => ({
-        directSessionsEnabled: featureDecisionState.enabled,
-        storageKind: featureDecisionState.enabled ? storageKindState.storageKind : 'persisted',
-        setStorageKind: storageKindState.setStorageKind,
-    }),
+vi.mock('@/hooks/server/useFeatureDecision', () => ({
+    useFeatureDecision: () => ({ state: featureDecisionState.enabled ? 'enabled' : 'disabled' }),
 }));
 vi.mock('@/components/sessions/shell/SessionsListStorageChrome', () => ({
     SessionsListStorageChrome: (props: any) => React.createElement('SessionsListStorageChrome', props),
@@ -220,6 +238,9 @@ describe('SessionsListWrapper (empty state)', () => {
         focusState.isFocused = true;
         focusState.listeners.clear();
         draftListState.count = 0;
+        dataReadyState.ready = true;
+        dataReadyState.listeners.clear();
+        preloadAtStartState.readyValues = [];
         const { resetSessionListPaneRetentionForTests } = await import('./surface/sessionListPaneRetention');
         resetSessionListPaneRetentionForTests();
     });
@@ -227,6 +248,36 @@ describe('SessionsListWrapper (empty state)', () => {
     afterEach(() => {
         vi.useRealTimers();
         standardCleanup();
+    });
+
+    it('holds the app-start preload until the sync data is ready, then lets it start', async () => {
+        dataReadyState.ready = false;
+
+        const screen = await renderSessionsListWrapper();
+
+        expect(preloadAtStartState.readyValues.length).toBeGreaterThan(0);
+        expect(preloadAtStartState.readyValues.every((ready) => ready === false)).toBe(true);
+
+        await act(async () => {
+            dataReadyState.ready = true;
+            for (const listener of [...dataReadyState.listeners]) listener();
+        });
+        await flushHookEffects();
+
+        expect(preloadAtStartState.readyValues.at(-1)).toBe(true);
+
+        await screen.unmount();
+    });
+
+    it('holds the app-start preload while the list has no data yet', async () => {
+        sessionListState.data = null;
+
+        const screen = await renderSessionsListWrapper();
+
+        expect(preloadAtStartState.readyValues.length).toBeGreaterThan(0);
+        expect(preloadAtStartState.readyValues.every((ready) => ready === false)).toBe(true);
+
+        await screen.unmount();
     });
 
     it('renders getting started guidance when there are no sessions', async () => {
@@ -248,11 +299,11 @@ describe('SessionsListWrapper (empty state)', () => {
         await screen.unmount();
     });
 
-    it('uses the persisted storage filter when direct sessions are disabled', async () => {
+    it('includes moved rows in the main list when Direct Sessions is disabled', async () => {
         const screen = await renderSessionsListWrapper();
 
         expect(sessionListState.storageKinds.length).toBeGreaterThan(0);
-        expect(sessionListState.storageKinds.every((kind) => kind === 'persisted')).toBe(true);
+        expect(sessionListState.storageKinds.every((kind) => kind === 'persistedWithRetained')).toBe(true);
 
         await screen.unmount();
     });

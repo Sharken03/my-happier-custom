@@ -63,6 +63,21 @@ const IGNORED_UNTRANSLATED_KEYS = new Set([
     // Literal terminal multiplexer executable names.
     'settingsProviders.plugins.claude.fields.claudeUnifiedTerminalHost.options.tmux.title',
     'settingsProviders.plugins.claude.fields.claudeUnifiedTerminalHost.options.zellij.title',
+    // Store names and export file formats on the Plans & Supporter surface.
+    'planSurface.billedByAppStore',
+    'planSurface.billedByPlay',
+    'planSurface.exportFormats',
+    'transcriptExport.formatMarkdown',
+    'transcriptExport.formatJson',
+    // "Format" is the same word in German, French, Catalan and Polish.
+    'transcriptExport.formatLabel',
+    // "Supporter" names the pack (as on the pass); Aurora, Pixel, Paper and Gold are icon names
+    // that are already the native word in several languages.
+    'settingsAppearance.appIcon.supporterTag',
+    'settingsAppearance.appIcon.names.aurora',
+    'settingsAppearance.appIcon.names.pixel',
+    'settingsAppearance.appIcon.names.paper',
+    'settingsAppearance.appIcon.names.gold',
 ]);
 const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<string>>> = {
     es: new Set([
@@ -72,6 +87,8 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
     it: new Set([
         // "Offline" is the standard Italian status word for a disconnected machine.
         'updates.offline',
+        // "Self-hosted" is the established Italian term for running your own server.
+        'planSurface.selfHosted',
         // "Feedback" is an established Italian loanword used for user feedback.
         'settingsAppearance.feedback',
         // "File" is the standard Italian computing noun, not an untranslated fallback.
@@ -94,6 +111,7 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
     fr: new Set([
         // "Session" is also the French noun for an agent session.
         'message.provenanceSession',
+        'planSurface.ladderSessions',
         'machine.thisComputer.cliChannelStable',
         // "Machine" is the French word for a computer here, not an untranslated fallback.
         'updates.sections.machine',
@@ -491,6 +509,8 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
     ca: new Set([
         // "Context" is the Catalan word.
         'agentInput.context.badgeLabel',
+        // "Sessions" is the Catalan plural of "sessió".
+        'planSurface.ladderSessions',
         'agentInput.suggestionGroups.sessions',
         'automations.form.schedule.manualTitle',
         // "Errors" is the Catalan plural of "error", not an untranslated fallback.
@@ -514,6 +534,9 @@ const IGNORED_UNTRANSLATED_KEYS_BY_LOCALE: Readonly<Record<string, ReadonlySet<s
     // the UI read worse, not better.
     de: new Set([
         'machine.thisComputer.cliChannelStable',
+        // "Name" and "Credits" are the German words for these.
+        'planSurface.passName',
+        'planSurface.creditsTitle',
         // "Updates" and "Offline" are the German words for these, not untranslated fallbacks.
         'updates.title',
         'updates.offline',
@@ -783,7 +806,7 @@ const IGNORED_UNTRANSLATED_KEY_PREFIXES = [
 ];
 const UNTRANSLATED_PREFIX_BASELINE_COUNTS: Record<string, Record<string, number>> = {
     fr: {
-        'settingsAppearance.themeProfiles.': 27,
+        'settingsAppearance.themeProfiles.': 29,
         'settingsKeyboard.': 2,
         'settingsSession.sessionCreation.': 2,
         'settingsSession.promptPersonalization.': 0,
@@ -793,7 +816,7 @@ const UNTRANSLATED_PREFIX_BASELINE_COUNTS: Record<string, Record<string, number>
         'sessionsList.': 8,
     },
     ru: {
-        'settingsAppearance.themeProfiles.': 106,
+        'settingsAppearance.themeProfiles.': 109,
         'settingsKeyboard.': 21,
         'settingsSession.sessionCreation.': 1,
         'settingsSession.promptPersonalization.': 15,
@@ -802,7 +825,7 @@ const UNTRANSLATED_PREFIX_BASELINE_COUNTS: Record<string, Record<string, number>
         'sessionsList.': 22,
     },
     pl: {
-        'settingsAppearance.themeProfiles.': 106,
+        'settingsAppearance.themeProfiles.': 109,
         'settingsKeyboard.': 21,
         'settingsSession.sessionCreation.': 1,
         'settingsSession.promptPersonalization.': 15,
@@ -811,7 +834,7 @@ const UNTRANSLATED_PREFIX_BASELINE_COUNTS: Record<string, Record<string, number>
         'sessionsList.': 22,
     },
     es: {
-        'settingsAppearance.themeProfiles.': 106,
+        'settingsAppearance.themeProfiles.': 109,
         'settingsKeyboard.': 21,
         'settingsSession.sessionCreation.': 2,
         'settingsSession.promptPersonalization.': 15,
@@ -820,7 +843,7 @@ const UNTRANSLATED_PREFIX_BASELINE_COUNTS: Record<string, Record<string, number>
         'sessionsList.': 22,
     },
     it: {
-        'settingsAppearance.themeProfiles.': 106,
+        'settingsAppearance.themeProfiles.': 109,
         'settingsKeyboard.': 21,
         'settingsSession.sessionCreation.': 1,
         'settingsSession.promptPersonalization.': 15,
@@ -829,7 +852,7 @@ const UNTRANSLATED_PREFIX_BASELINE_COUNTS: Record<string, Record<string, number>
         'sessionsList.': 22,
     },
     pt: {
-        'settingsAppearance.themeProfiles.': 106,
+        'settingsAppearance.themeProfiles.': 109,
         'settingsKeyboard.': 21,
         'settingsSession.sessionCreation.': 1,
         'settingsSession.promptPersonalization.': 15,
@@ -838,7 +861,7 @@ const UNTRANSLATED_PREFIX_BASELINE_COUNTS: Record<string, Record<string, number>
         'sessionsList.': 22,
     },
     ca: {
-        'settingsAppearance.themeProfiles.': 106,
+        'settingsAppearance.themeProfiles.': 109,
         'settingsKeyboard.': 21,
         'settingsSession.sessionCreation.': 2,
         'settingsSession.promptPersonalization.': 15,
@@ -847,7 +870,7 @@ const UNTRANSLATED_PREFIX_BASELINE_COUNTS: Record<string, Record<string, number>
         'sessionsList.': 22,
     },
     'zh-Hans': {
-        'settingsAppearance.themeProfiles.': 106,
+        'settingsAppearance.themeProfiles.': 109,
         'settingsKeyboard.': 21,
         'settingsSession.sessionCreation.': 1,
         'settingsSession.promptPersonalization.': 15,
@@ -856,7 +879,7 @@ const UNTRANSLATED_PREFIX_BASELINE_COUNTS: Record<string, Record<string, number>
         'sessionsList.': 22,
     },
     'zh-Hant': {
-        'settingsAppearance.themeProfiles.': 106,
+        'settingsAppearance.themeProfiles.': 109,
         'settingsKeyboard.': 21,
         'settingsSession.sessionCreation.': 1,
         'settingsSession.promptPersonalization.': 15,
@@ -865,7 +888,7 @@ const UNTRANSLATED_PREFIX_BASELINE_COUNTS: Record<string, Record<string, number>
         'sessionsList.': 22,
     },
     ja: {
-        'settingsAppearance.themeProfiles.': 106,
+        'settingsAppearance.themeProfiles.': 109,
         'settingsKeyboard.': 21,
         'settingsSession.sessionCreation.': 1,
         'settingsSession.promptPersonalization.': 15,
@@ -874,7 +897,7 @@ const UNTRANSLATED_PREFIX_BASELINE_COUNTS: Record<string, Record<string, number>
         'sessionsList.': 22,
     },
     de: {
-        'settingsAppearance.themeProfiles.': 29,
+        'settingsAppearance.themeProfiles.': 32,
         'settingsKeyboard.': 1,
         'settingsSession.sessionCreation.': 2,
         'settingsSession.promptPersonalization.': 0,

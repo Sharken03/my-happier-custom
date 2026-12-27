@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { DEFAULT_RELEASE_CI_LANES, validateCiLaneSummary, validateCanonicalCiRun } from './verify-existing-ci.mjs';
+import { DEFAULT_RELEASE_CI_LANES, readClassifierLaneGroups, requiredReleaseCiLanes, validateCiLaneSummary, validateCanonicalCiRun } from './verify-existing-ci.mjs';
 
 const sha = 'a'.repeat(40);
 const expected = {
@@ -18,6 +18,23 @@ test('default release admission requires the complete fast source CI set', () =>
     'ui-unit', 'ui-integration', 'ui', 'shared-packages-unit',
     'server', 'cli', 'stack', 'typecheck', 'e2e-core',
   ]);
+});
+
+test('hotfix admission rejects successful push summaries missing any minimum core execution', () => {
+  const core = ['typecheck', 'e2e-core', 'ui-e2e', 'release-contracts'];
+  const outputs = Object.fromEntries(Object.keys(readClassifierLaneGroups()).map(key => [key, 'false']));
+  const summary = {
+    schemaVersion: 1, runId: expected.runId, sourceSha: sha, failures: [],
+    lanes: ['ci_plan', 'trusted_ref_guard', ...core].map(id => ({
+      id, result: 'success', outputs: id === 'ci_plan' ? outputs : {},
+    })),
+  };
+  const hotfix = { ...expected, requiredLanes: requiredReleaseCiLanes('hotfix') };
+  assert.doesNotThrow(() => validateCiLaneSummary(summary, hotfix));
+  for (const missing of core) {
+    const lanes = summary.lanes.map(lane => lane.id === missing ? { ...lane, result: 'skipped' } : lane);
+    assert.throws(() => validateCiLaneSummary({ ...summary, lanes }, hotfix), new RegExp(missing));
+  }
 });
 
 test('admits only the explicitly named successful canonical push CI run', () => {
@@ -158,7 +175,7 @@ test('rejects CI evidence whose classifier-selected lane is not successful', () 
   const classifierOutputs = Object.fromEntries([
     'run_ui', 'run_server', 'run_cli', 'run_stack', 'run_ui_e2e', 'run_server_db_contract',
     'run_release_contracts', 'run_installers_smoke', 'run_binary_smoke', 'run_cli_daemon_e2e',
-    'run_e2e_core', 'run_typecheck',
+    'run_e2e_core', 'run_typecheck', 'run_mobile_native',
   ].map((key) => [key, key === 'run_server' ? 'true' : 'false']));
   const summary = {
     schemaVersion: 1,
@@ -169,13 +186,19 @@ test('rejects CI evidence whose classifier-selected lane is not successful', () 
       { id: 'ci_plan', result: 'success', conclusion: null, outputs: classifierOutputs },
       { id: 'trusted_ref_guard', result: 'success', conclusion: null, outputs: {} },
       { id: 'server', result: 'skipped', conclusion: null, outputs: {} },
+      { id: 'pre-release-mobile-native', result: 'skipped', conclusion: null, outputs: {} },
     ],
     failures: [],
   };
+  const verify = () => validateCiLaneSummary(summary, { runId: '42', sourceSha: sha, requiredLanes: ['ci_plan', 'trusted_ref_guard'] });
   assert.throws(
-    () => validateCiLaneSummary(summary, { runId: '42', sourceSha: sha, requiredLanes: ['ci_plan', 'trusted_ref_guard'] }),
+    verify,
     /classifier-selected lane server did not succeed/,
   );
+  summary.lanes.find(({ id }) => id === 'server').result = 'success';
+  assert.doesNotThrow(verify);
+  classifierOutputs.run_mobile_native = 'true';
+  assert.throws(verify, /classifier-selected lane pre-release-mobile-native did not succeed/);
 });
 
 test('rejects mismatched, failed, malformed, or skipped required CI evidence', () => {
@@ -204,4 +227,14 @@ test('requires an explicit run ID and the machine-readable summary artifact', ()
   assert.match(source, /--run-id is required/);
   assert.match(source, /ci-lane-summary/);
   assert.doesNotMatch(source, /actions\/workflows\/.+\/runs\?/s, 'admission must not scan workflow runs');
+});
+
+
+test('hotfix admits only canonical exact-SHA push CI from a prepared hotfix branch', () => {
+  const run = { id: 42, path: '.github/workflows/tests.yml', head_sha: sha, head_branch: 'hotfix/0.2.28', event: 'push', status: 'completed', conclusion: 'success', head_repository: { full_name: expected.repository } };
+  assert.doesNotThrow(() => validateCanonicalCiRun(run, { ...expected, sourceProfile: 'hotfix' }));
+  assert.throws(() => validateCanonicalCiRun(run, expected));
+  for (const invalid of [{ head_branch: 'feature/fix' }, { event: 'pull_request' }, { head_sha: 'b'.repeat(40) }, { path: '.github/workflows/other.yml' }, { head_repository: { full_name: 'fork/happier' } }]) {
+    assert.throws(() => validateCanonicalCiRun({ ...run, ...invalid }, { ...expected, sourceProfile: 'hotfix' }));
+  }
 });

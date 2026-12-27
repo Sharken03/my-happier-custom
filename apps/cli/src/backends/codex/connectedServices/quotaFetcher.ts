@@ -67,6 +67,7 @@ export const openAiCodexQuotaFetcherDescriptor: ConnectedServiceQuotaFetcherDesc
     disablePrivateEndpoint: parseDisableQuotaEndpointEnv(env.HAPPIER_CONNECTED_SERVICES_DISABLE_CODEX_SUBSCRIPTION_ENDPOINT),
   }),
   loadQuota: ({ env, staleAfterMs }) => createOpenAiCodexQuotaFetcher({
+    env,
     usageUrl: parseNonEmptyStringEnv(env.HAPPIER_CONNECTED_SERVICES_OPENAI_CODEX_USAGE_URL),
     resetCreditsUrl: parseNonEmptyStringEnv(env.HAPPIER_CONNECTED_SERVICES_OPENAI_CODEX_RESET_CREDITS_URL),
     staleAfterMs,
@@ -78,6 +79,7 @@ export const openAiCodexQuotaFetcherDescriptor: ConnectedServiceQuotaFetcherDesc
 };
 
 export function createOpenAiCodexQuotaFetcher(params?: Readonly<{
+  env?: NodeJS.ProcessEnv;
   usageUrl?: string;
   resetCreditsUrl?: string | null;
   staleAfterMs?: number;
@@ -266,6 +268,8 @@ export function createOpenAiCodexQuotaFetcher(params?: Readonly<{
         meters: [...mapCodexRateLimitPayloadToQuotaMeters({
           rate_limit: rateLimit,
           additional_rate_limits: data.additional_rate_limits,
+          credits: data.credits,
+          spend_control: data.spend_control,
         }, now, {
           legacyPrimary: { meterId: 'session', label: 'Session' },
           legacySecondary: { meterId: 'weekly', label: 'Weekly' },

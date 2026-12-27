@@ -25,6 +25,8 @@ export type StreamingTextPacerConfig = Readonly<{
      * reserve instead of trickling at full frame-rate and halting abruptly.
      */
     brakeWindowChars: number;
+    /** Longest frame interval that counts in full, so a stall does not reveal a large jump. */
+    maxFrameIntervalMs: number;
     /** Seed for the reveal-rate EMA before any arrival has been measured (chars/s). */
     defaultCps: number;
     /** EMA smoothing factor for the measured arrival rate. */
@@ -65,6 +67,8 @@ export const STREAMING_TEXT_PACER_CONFIG: StreamingTextPacerConfig = {
     emaAlpha: 0.12,
     flushCps: 64,
     largeAppendChars: 160,
+    // Above the longest reveal interval (STREAMING_REVEAL_MAX_INTERVAL_MS), so the text keeps its speed.
+    maxFrameIntervalMs: 150,
     maxActiveCps: 56,
     maxCps: 44,
     maxFlushCps: 96,
@@ -220,7 +224,7 @@ export function createStreamingTextPacer(params: Readonly<{
 
         const frameIntervalMs = lastTickAtMs == null ? 16 : Math.max(0, nowMs - lastTickAtMs);
         lastTickAtMs = nowMs;
-        const dtSeconds = Math.max(0.001, Math.min(frameIntervalMs / 1000, 0.05));
+        const dtSeconds = Math.max(0.001, Math.min(frameIntervalMs, config.maxFrameIntervalMs) / 1000);
 
         const idleMs = nowMs - lastInputAtMs;
         const inputActive = idleMs <= config.activeInputWindowMs;

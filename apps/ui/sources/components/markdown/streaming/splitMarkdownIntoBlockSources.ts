@@ -1,9 +1,7 @@
-import { parser, GFM } from '@lezer/markdown';
+import { parseMarkdownSyntax, type MarkdownSyntaxHistory } from '../markdownSyntax';
 import { readIncompleteMarkdownBlockKind, type IncompleteMarkdownBlockKind } from './isIncompleteMarkdownBlockSource';
 import type { MarkdownBlock } from '../parseMarkdown';
 import { containsMarkdownCode, readMarkdownCodeBlock, readMarkdownContainerBlock, type MarkdownContainerBlock } from './readMarkdownContainerBlock';
-
-const markdownBlockParser = parser.configure(GFM);
 
 export type MarkdownBlockSource = Readonly<{
     index: number;
@@ -17,10 +15,11 @@ export type MarkdownBlockSource = Readonly<{
 }>;
 
 /** One grammar owns boundaries for both grouped rendering and source-range measurement. */
-export function splitMarkdownIntoBlockSources(markdown: string): MarkdownBlockSource[] {
-    const tree = markdownBlockParser.parse(markdown);
+export function splitMarkdownIntoBlockSources(markdown: string, history?: MarkdownSyntaxHistory): MarkdownBlockSource[] {
+    const tree = parseMarkdownSyntax(markdown, history);
     const definitions: string[] = [];
-    tree.iterate({ enter(node) {
+    // A definition always has "]:", so most texts need no walk of the whole tree.
+    if (markdown.includes(']:')) tree.iterate({ enter(node) {
         if (node.name !== 'LinkReference') return;
         // Container markers are grammar tokens, not part of a global definition.
         let cursor = node.from;

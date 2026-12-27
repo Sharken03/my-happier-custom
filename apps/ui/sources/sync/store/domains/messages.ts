@@ -44,7 +44,7 @@ import {
 } from '@/sync/domains/messages/transcriptRenderableAggregate';
 import { clearSessionTranscriptDerivedCachesForSession } from '../../runtime/sessionTranscriptDerivedCaches';
 
-import { areSessionValuesDeepEqual } from './areStoredSessionsEqual';
+import { areSessionValuesDeepEqual } from '../../domains/session/areSessionValuesDeepEqual';
 import { persistSessionPermissionData } from './sessionPermissionPersistence';
 import type { SessionPending } from './pending';
 import type { StoreGet, StoreSet } from './_shared';

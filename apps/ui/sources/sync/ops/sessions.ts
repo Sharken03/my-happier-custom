@@ -26,6 +26,8 @@ import { sessionRpcWithServerScope, sessionRpcWithServerAccountScope } from '@/s
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/serverReachabilityRuntimeFetch';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import type {
     LlmTaskRunnerConfigV1,
     SessionAttachMetadataIdentityPolicy,
@@ -48,13 +50,14 @@ import {
 } from '@happier-dev/protocol';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { prepareAccountSettingsForDaemonSpawnIfNeeded } from './accountSettingsDaemonSpawnPreparation';
+import { readNonBlankPath } from '@/utils/path/pathUtils';
 import { normalizeSpawnSessionResult } from './_shared';
 import { isAccountSettingsScopeChangedDuringSpawnPreparationError } from '@/sync/engine/settings/accountSettingsSpawnPreparationError';
 import { isSocketIoAckTimeoutError } from '@happier-dev/protocol/rpcErrors';
 import { readMachineControlTargetForSession } from './sessionMachineTarget';
 import { stopSessionUsingCanonicalStrategy } from './sessionStopStrategy';
 import type { Metadata } from '../domains/state/storageTypes';
-import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { sync } from '@/sync/sync';
 import { supportsSessionForkRequestId } from '@/utils/system/versionUtils';
 import { throwIfSessionArchiveAborted, withSessionArchiveDeadline, type SessionArchiveRequestOptions } from './sessionArchiveLifecycle';
 import { AsyncTimeoutError } from '@/utils/timing/time';
@@ -134,6 +137,7 @@ export interface ResumeSessionOptions {
     machineId: string;
     /** The directory where the session was running */
     directory: string;
+    approvedNewDirectoryCreation?: boolean;
     /** The backend target to resume */
     backendTarget: import('@happier-dev/protocol').BackendTargetRefV1;
     /** Optional vendor resume id (e.g. Claude/Codex session id). */
@@ -249,6 +253,7 @@ async function runResumeSession(
             sessionId,
             machineId: rawMachineId,
             directory: rawDirectory,
+            approvedNewDirectoryCreation,
             backendTarget,
             resume,
             environmentVariables,
@@ -275,7 +280,8 @@ async function runResumeSession(
 
         const machineTarget = readMachineControlTargetForSession(sessionId);
         const machineId = preferRequestedMachineTarget ? rawMachineId.trim() : machineTarget?.machineId ?? rawMachineId.trim();
-        const directory = preferRequestedMachineTarget ? rawDirectory.trim() : machineTarget?.basePath ?? rawDirectory.trim();
+        const requestedDirectory = readNonBlankPath(rawDirectory);
+        const directory = preferRequestedMachineTarget ? requestedDirectory : machineTarget?.basePath ?? requestedDirectory;
         if (!machineId || !directory) {
             if (shouldPresentAsResuming) {
                 storage.getState().clearSessionResuming(sessionId);
@@ -297,6 +303,7 @@ async function runResumeSession(
             sessionId,
             directory,
             backendTarget,
+            ...(approvedNewDirectoryCreation === undefined ? {} : { approvedNewDirectoryCreation }),
             ...(terminal ? { terminal } : {}),
             ...(resume ? { resume } : {}),
             ...(environmentVariables ? { environmentVariables } : {}),
@@ -334,10 +341,10 @@ async function runResumeSession(
         });
         const normalizedResult = normalizeSpawnSessionResult(result);
         if (shouldPresentAsResuming) {
-            if (normalizedResult.type === 'error') {
-                storage.getState().clearSessionResuming(sessionId);
-            } else {
+            if (normalizedResult.type === 'success') {
                 storage.getState().armSessionResumingFallback(sessionId);
+            } else {
+                storage.getState().clearSessionResuming(sessionId);
             }
         }
         return normalizedResult;
@@ -979,10 +986,26 @@ export async function sessionDeleteWithServerScope(
             signal: opts?.signal,
         });
         if (opts?.signal) throwIfSessionArchiveAborted(opts.signal);
-        if (response.ok) {
-            await response.json().catch(() => null);
+        if (response.ok || response.status === 404) {
+            const body: unknown = await response.json().catch(() => null);
             if (opts?.signal) throwIfSessionArchiveAborted(opts.signal);
-            storage.getState().deleteSession(sessionId, serverId);
+            // Released DELETE /v1/sessions/:id uses this authenticated absence result;
+            // an unrelated route/proxy 404 does not establish that the session is gone.
+            if (!response.ok && (
+                body === null || typeof body !== 'object'
+                || !('error' in body) || body.error !== 'Session not found or not owned by user'
+            )) {
+                return { success: false, message: 'Failed to delete session' };
+            }
+            const currentCredentials = await TokenStorage.getCredentialsForServerUrl(context.targetServerUrl, {
+                serverId: context.targetServerId,
+            });
+            if (opts?.signal) throwIfSessionArchiveAborted(opts.signal);
+            // The write is settled, but its old Account must not retire a replacement
+            // Account's projection. Validate the target Home even when it is no longer active.
+            if (currentCredentials && resolveAuthCredentialsScopeKey(currentCredentials) === context.credentialScopeKey) {
+                sync.retireLocalSession(sessionId, serverId);
+            }
             return { success: true };
         }
         const error = await response.text().catch(() => '');
@@ -1021,7 +1044,6 @@ export async function sessionRename(
             return { success: false, message: 'invalid_parameters' };
         }
 
-        const sync = getSyncSingleton();
         const updatedAt = Date.now();
 
         await sync.patchSessionMetadataWithRetry(

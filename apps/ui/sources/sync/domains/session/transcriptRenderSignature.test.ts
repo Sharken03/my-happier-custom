@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { buildSessionTranscriptRenderSignature } from './transcriptRenderSignature';
+import { areSessionsTranscriptRenderEqual, buildSessionTranscriptRenderSignature } from './transcriptRenderSignature';
 
 const baseSession = {
     id: 'session-1',
@@ -65,5 +65,27 @@ describe('buildSessionTranscriptRenderSignature', () => {
 
         expect(buildSessionTranscriptRenderSignature(sessionWithFutureField))
             .not.toBe(buildSessionTranscriptRenderSignature(baseSession));
+    });
+});
+
+describe('areSessionsTranscriptRenderEqual', () => {
+    const variants: Array<[string, Session]> = [
+        ['same content', structuredClone(baseSession)],
+        ['ignored churn', { ...baseSession, updatedAt: 9, activeAt: 9, pendingCount: 2 }],
+        ['new sequence', { ...baseSession, seq: 2 }],
+        ['inactive', { ...baseSession, active: false }],
+        ['new metadata version', { ...baseSession, metadataVersion: 2 }],
+        ['new host', { ...baseSession, metadata: { ...baseSession.metadata, host: 'other' } }],
+        ['read state only', { ...baseSession, metadata: { ...baseSession.metadata, readStateV1: { v: 1, sessionSeq: 3, pendingActivityAt: 0, updatedAt: 1 } } }],
+        ['no metadata', { ...baseSession, metadata: null }],
+        ['undefined field', { ...baseSession, accessLevel: undefined }],
+        ['null field', { ...baseSession, archivedAt: null }],
+        ['agent state', { ...baseSession, agentState: { controlledByUser: true } }],
+    ];
+
+    it.each(variants)('agrees with the render signature: %s', (_name, variant) => {
+        const expected = buildSessionTranscriptRenderSignature(baseSession) === buildSessionTranscriptRenderSignature(variant);
+        expect(areSessionsTranscriptRenderEqual(baseSession, variant)).toBe(expected);
+        expect(areSessionsTranscriptRenderEqual(variant, baseSession)).toBe(expected);
     });
 });
