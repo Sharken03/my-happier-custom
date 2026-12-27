@@ -3,6 +3,8 @@ import test from 'node:test';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { planGraph, RELEASE_NODES } from './release-graph.mjs';
 
 const sourceSha = 'a'.repeat(40);
 const controlSha = 'b'.repeat(40);
@@ -66,7 +68,7 @@ test('F1 builds selected CLI targets, leaves npm parallel with CLI promotion, an
   f.finishNpm();
   const status = await f.result;
   assert.equal(f.count(), 1);
-  assert.deepEqual(f.dispatched.sort(), ['issues', 'issues', 'linux-arm64', 'linux-release-shared', 'linux-untrusted', 'npm-oidc', 'release-verify', 'windows']);
+  assert.deepEqual(f.dispatched.sort(), ['issues', 'issues', 'linux-arm64', 'linux-release-shared', 'linux-untrusted', 'npm-oidc', 'release-source-validation', 'release-verify', 'windows']);
   assert.ok(!f.executed.includes('cli:build-linux-x64'), 'the Mac has no native Linux x64 PTY binding');
   assert.ok(f.executed.includes('terminal:main'));
   assert.ok(f.executed.includes('terminal:latest'));
@@ -85,6 +87,84 @@ test('dev finishes with a durable pending npm URL while CLI is already usable', 
   assert.equal(npm.result, 'pending');
   assert.match(npm.identity.hostedRun.url, /github\.com\/happier-dev\/happier\/actions\/runs\/\d+$/u);
   assert.equal(JSON.parse(await readFile(join(f.operationDir, 'release-status.json'))).operationId, operationId);
+});
+
+test('one source smoke overlaps CLI and server verification and gates both rolling promotions', async (t) => {
+  const { runRelease } = await import('./release-runner.mjs');
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-source-smoke-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const events = [];
+  const verified = new Set();
+  let finishSmoke;
+  const smoke = new Promise((resolve) => { finishSmoke = resolve; });
+  const complete = (node) => {
+    events.push(node.id);
+    if (node.id === 'cli:verify' || node.id === 'server:verify') {
+      verified.add(node.id);
+      if (verified.size === 2) finishSmoke();
+    }
+    return { sourceSha };
+  };
+  await runRelease({
+    operationDir, mode: 'local', platform: 'darwin',
+    admit: () => ({ environment: 'dev', profile: 'integrated', sourceSha, controlSha, operationId,
+      ciRunId: '23', repository: 'happier-dev/happier', deployTargets: ['cli', 'server_runner'] }),
+    execute: async (node) => complete(node),
+    dispatch: async (group) => {
+      if (group[0].id === 'shared:source-binary-smoke') {
+        events.push('smoke-started');
+        await smoke;
+      }
+      return Object.fromEntries(group.map((node) => [node.id, complete(node)]));
+    },
+  });
+  assert.equal(events.filter((id) => id === 'smoke-started').length, 1);
+  for (const product of ['cli', 'server']) {
+    const smokeStarted = events.indexOf('smoke-started');
+    const verifiedAt = events.indexOf(`${product}:verify`);
+    const smokePassed = events.indexOf('shared:source-binary-smoke');
+    assert.ok(smokeStarted < verifiedAt && verifiedAt < smokePassed);
+    assert.ok(smokePassed < events.indexOf(`${product}:promote`));
+  }
+});
+
+test('a configured Mac builds the APK locally and feeds it to publication', async (t) => {
+  const operationDir = await mkdtemp(join(tmpdir(), 'release-apk-placement-'));
+  t.after(() => rm(operationDir, { recursive: true, force: true }));
+  const { runRelease } = await import('./release-runner.mjs');
+  const env = { JAVA_HOME: '/jdk17', ANDROID_HOME: '/android-sdk' };
+  const cases = [
+    { mode: 'local', env, expected: ['local build', 'local publish'] },
+    { mode: 'local', env: { ANDROID_HOME: env.ANDROID_HOME }, expected: ['mobile-android remote build', 'local publish'] },
+    { mode: 'hosted', env, expected: ['mobile-android remote build', 'linux-release-shared remote publish'] },
+  ];
+  for (const [index, scenario] of cases.entries()) {
+    const steps = [];
+    const artifact = { sourceSha, version: '1.2.3', artifact: 'happier.apk' };
+    const status = await runRelease({
+      mode: scenario.mode, env: scenario.env, platform: 'darwin', operationDir: join(operationDir, String(index)),
+      admittedNodeIds: ['mobile:build-apk', 'mobile:publish-apk'],
+      admit: () => ({ environment: 'dev', profile: 'dev', sourceSha, controlSha, operationId, ciRunId: '23',
+        versions: { mobile: artifact.version } }),
+      execute: async ({ id }, { out }) => {
+        if (id === 'mobile:build-apk') {
+          steps.push('local build');
+          return artifact;
+        }
+        steps.push('local publish');
+        assert.deepEqual(out('mobile:build-apk'), artifact);
+        return { sourceSha, version: artifact.version };
+      },
+      dispatch: async ([node], { out }) => {
+        const build = node.id === 'mobile:build-apk';
+        steps.push(`${node.placement} remote ${build ? 'build' : 'publish'}`);
+        if (!build) assert.deepEqual(out('mobile:build-apk'), artifact);
+        return { [node.id]: artifact };
+      },
+    });
+    assert.deepEqual(steps, scenario.expected);
+    assert.equal(status.terminal, 'complete');
+  }
 });
 
 for (const profile of ['stable', 'hotfix']) {
@@ -123,6 +203,7 @@ test('F4 resumes from the local status projection, reattaches to npm, and does n
     admit: async () => ({ sourceSha, controlSha, operationId, ciRunId: '23', repository, environment: 'production',
       versions: { cli: '1.2.3' }, bumpPlan: { publish_cli: false, publish_cli_binaries: false } }),
     inspectCandidate: async () => ({ version: '1.2.3', tag: 'cli-v1.2.3', sourceSha }),
+    inspectHostedRun: async () => ({ status: 'completed', conclusion: 'success' }),
     reattach: async (run, group) => {
       const [node] = group;
       const saved = observed.surfaces.find(({ id }) => id === node.id);
@@ -181,6 +262,7 @@ test('F4 selected-node resume reattaches to npm and preserves the pending termin
     mode: 'local', platform: 'darwin', operationDir: operation.operationDir, resume,
     admit: async () => ({ sourceSha, controlSha, operationId, ciRunId: '23', repository, environment: 'production', versions: { cli: '1.2.3' } }),
     inspectCandidate: async () => ({ version: '1.2.3', tag: 'cli-v1.2.3', sourceSha }),
+    inspectHostedRun: async () => ({ status: 'in_progress', conclusion: null }),
     reattach: async (run, group) => {
       assert.deepEqual(run, npmRun);
       assert.deepEqual(group.map(({ id }) => id), ['npm:publish']);
@@ -408,4 +490,85 @@ test('hosted CLI validation starts while Stack, server and web builds are still 
     },
   });
   assert.deepEqual(validations, [{ nodes: ['cli:validate'], building: [...slowBuilds].sort() }]);
+});
+
+for (const mode of ['local', 'hosted']) {
+  for (const fails of [false, true]) {
+    test(`${mode} unsigned builds overlap source evidence (${fails ? 'refused' : 'verified'})`, async (t) => {
+      const operationDir = await mkdtemp(join(tmpdir(), 'release-source-gate-'));
+      t.after(() => rm(operationDir, { recursive: true, force: true }));
+      const { runRelease } = await import('./release-runner.mjs');
+      const gate = Promise.withResolvers();
+      const build = Promise.withResolvers();
+      const cause = new Error('source validation failed for this release');
+      const started = new Set();
+      const finished = new Set();
+      // Include every declared node, including optional and production-only surfaces.
+      const ids = RELEASE_NODES.map(({ id }) => id);
+      async function start(nodes, { admitted }) {
+        for (const node of nodes) {
+          started.add(node.id);
+          if (node.trusted) assert.equal(admitted.sourceContractsResult, 'success', node.id);
+        }
+        if (nodes.some(({ id }) => id === 'cli:build-darwin-arm64')) await build.promise;
+        for (const node of nodes) finished.add(node.id);
+        return Object.fromEntries(nodes.map(({ id }) => [id, {}]));
+      }
+      const result = runRelease({
+        mode, platform: 'darwin', operationDir, admittedNodeIds: ids,
+        admit: () => ({ environment: 'production', profile: 'hotfix', sourceSha, controlSha, operationId,
+          ciRunId: '23', resumeDockerProducts: ['cli', 'server'], verifySource: () => gate.promise }),
+        execute: async (node, context) => (await start([node], context))[node.id],
+        dispatch: start,
+      });
+      const outcome = result.then((status) => ({ status }), (error) => ({ error }));
+      try {
+        await nextTurn();
+        assert.ok(started.has('cli:build-darwin-arm64'), 'an unsigned build starts while validation is pending');
+        for (const node of RELEASE_NODES) {
+          if (node.trusted || !node.build) assert.equal(started.has(node.id), false, node.id);
+        }
+        if (fails) {
+          gate.reject(cause);
+          await nextTurn();
+          assert.equal(await Promise.race([outcome, Promise.resolve('running build')]), 'running build');
+          build.resolve();
+          const { error } = await outcome;
+          assert.equal(error, cause);
+          assert.ok(finished.has('cli:build-darwin-arm64'));
+          const status = JSON.parse(await readFile(join(operationDir, 'release-status.json'), 'utf8'));
+          assert.equal(status.terminal, 'failed');
+          assert.equal(status.surfaces.find(({ id }) => id === 'source_ci_admission').result, 'failed');
+          const { resolveReleaseResume } = await import('./resolve-release-resume.mjs');
+          const resume = resolveReleaseResume({
+            operationOrigin: true, status, expected: { operationId, repository: 'happier-dev/happier', channel: 'production' },
+          });
+          assert.deepEqual(resume.nodeIds.sort(), [...ids].sort());
+          assert.equal(resume.completed['cli:build-darwin-arm64'].verified, true);
+          assert.equal(resume.completed['issues:snapshot'], undefined);
+          for (const node of RELEASE_NODES) {
+            if (node.trusted) assert.equal(started.has(node.id), false, node.id);
+          }
+        } else {
+          gate.resolve({ sourceContractsResult: 'success' });
+          build.resolve();
+          const { status, error } = await outcome;
+          assert.ifError(error);
+          assert.equal(status.terminal, 'complete');
+          assert.deepEqual([...started].sort(), ids.sort());
+        }
+      } finally {
+        gate.resolve({ sourceContractsResult: 'success' });
+        build.resolve();
+        await outcome;
+      }
+    });
+  }
+}
+
+test('resuming a saved production selection in dry-run schedules only unsigned builds', () => {
+  const graph = planGraph({ environment: 'production' }, {
+    dryRun: true, resumeNodeIds: ['cli:build-darwin-arm64', 'cli:sign-darwin', 'cli:publish', 'issues:snapshot'],
+  });
+  assert.deepEqual(graph.map(({ id }) => id), ['cli:build-darwin-arm64']);
 });

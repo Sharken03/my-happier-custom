@@ -22,7 +22,15 @@ export const DEFAULT_RELEASE_CI_LANES = Object.freeze([
   'server', 'cli', 'stack', 'typecheck', 'e2e-core',
 ]);
 
+// Ordinary hotfix pushes select these jobs even for unrelated paths. Release
+// admission reads the same selectors through the workflow's lane groups.
+export const HOTFIX_MINIMUM_CI_SELECTORS = Object.freeze([
+  'run_typecheck', 'run_e2e_core', 'run_ui_e2e', 'run_release_contracts',
+]);
+
 // These selectors were introduced outside the original summary contract.
+const PENDING_CI_STATES = new Set(['queued', 'in_progress', 'pending', 'requested', 'waiting']);
+
 const OPTIONAL_HISTORICAL_SELECTORS = new Set([
   'run_self_host_schtasks', 'run_packaged_cli', 'run_mobile_native', 'run_shared_packages',
   'run_network_transfer', 'run_build_smoke',
@@ -63,8 +71,9 @@ function isAllowedPromotionChainCiBranch(runBranch, sourceBranch) {
 /**
  * @param {unknown} runValue
  * @param {{ repository: string; sourceSha: string; sourceBranch: string; runId: string; sourceProfile?: string }} expected
+ * @param {{ allowPending?: boolean }} options
  */
-export function validateCanonicalCiRun(runValue, expected) {
+export function validateCanonicalCiRun(runValue, expected, { allowPending = false } = {}) {
   const run = requireRecord(runValue);
   if (
     String(run.id ?? '') !== expected.runId
@@ -75,12 +84,23 @@ export function validateCanonicalCiRun(runValue, expected) {
         && run.head_branch.startsWith('hotfix/') && run.head_branch.length > 'hotfix/'.length))
     || run.event !== 'push'
     || requireRecord(run.head_repository).full_name !== expected.repository
-    || run.status !== 'completed'
-    || run.conclusion !== 'success'
+    || !((run.status === 'completed' && run.conclusion === 'success')
+      || (allowPending && isCiRunPending(run)))
   ) {
     throw new Error(`CI run ${expected.runId} is not a successful canonical push CI for the requested source`);
   }
   return run;
+}
+
+/** @param {{ status?: unknown; conclusion?: unknown }} run */
+export function isCiRunPending(run) {
+  return typeof run.status === 'string' && PENDING_CI_STATES.has(run.status) && run.conclusion == null;
+}
+
+/** @param {{ repository: string; sourceSha: string; sourceBranch: string; runId: string; sourceProfile?: string }} expected */
+export function readPendingOrSuccessfulCanonicalCiRun(expected) {
+  return validateCanonicalCiRun(JSON.parse(runGh(['api', `repos/${expected.repository}/actions/runs/${expected.runId}`])),
+    expected, { allowPending: true });
 }
 
 class CiInheritanceError extends Error {
@@ -197,7 +217,10 @@ export function runGh(args) {
 }
 
 export function requiredReleaseCiLanes(sourceProfile, selected = []) {
-  if (sourceProfile === 'hotfix') return ['ci_plan', 'trusted_ref_guard'];
+  if (sourceProfile === 'hotfix') {
+    const groups = readClassifierLaneGroups();
+    return ['ci_plan', 'trusted_ref_guard', ...HOTFIX_MINIMUM_CI_SELECTORS.flatMap(selector => groups[selector])];
+  }
   return selected.length ? selected : [...DEFAULT_RELEASE_CI_LANES];
 }
 
@@ -216,9 +239,10 @@ export async function readCanonicalCiEvidence(expected, candidateRun) {
 
 /** Verify the existing exact-run artifact, without selecting a different source.
  * @param {{repository: string; sourceSha: string; sourceBranch: string; runId: string; requiredLanes: string[]; allowNotesOnly?: boolean; sourceProfile?: string; requiredGates?: string[]; repoRoot?: string; releaseKind?: string}} expected
+ * @param {unknown} [candidateRun]
  */
-export async function verifyCanonicalCiEvidence(expected) {
-  const { run, summary } = await readCanonicalCiEvidence(expected);
+export async function verifyCanonicalCiEvidence(expected, candidateRun) {
+  const { run, summary } = await readCanonicalCiEvidence(expected, candidateRun);
   validateCiLaneSummary(summary, expected);
   if (summary.base) {
     try {
